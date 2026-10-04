@@ -31,6 +31,15 @@ python3 -m http.server 8000   # then open http://localhost:8000
 
 Add `?yen=50000` to the URL once to top up the save for a demo (the parameter is removed after it's used).
 
+## Deploy
+
+https://flying.ragsdale.dev is a Cloudflare Worker serving the game as static assets. With the
+[Cloudflare CLI](https://developers.cloudflare.com/cf/) logged in (`cf auth login`):
+
+```sh
+npm ci && npm run deploy   # copies index.html, style.css, src and vendor to dist/, then cf deploy
+```
+
 ## Physics
 
 `src/physics.js` is a small custom model tuned for feel, and runs unchanged in Node:
