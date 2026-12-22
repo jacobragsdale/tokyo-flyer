@@ -3,7 +3,7 @@ import { makeTerrain, newRider, step, pickup, DT } from './physics.js';
 import { makeSky } from './sky.js';
 import { TRACKS, GOAL, loadSave, storeSave, newSave, loadoutStats, buy, payout, progress, weather } from './items.js';
 import { createView } from './view.js';
-import { initUI, showScreen, updateHUD, toast } from './ui.js';
+import { initUI, showScreen, updateHUD, toast, hush } from './ui.js';
 import { audio } from './audio.js';
 
 const T = makeTerrain();
@@ -23,7 +23,7 @@ let st = loadoutStats(save.levels);
 let r = newRider(T, st);
 const prev = { x: r.x, y: r.y, a: r.a };
 const inp = { up: false, down: false, boost: false, jump: false };
-const cam = { x: r.x + 8, y: r.y, h: 16, roll: 0 };
+const cam = { x: r.x + 8, y: r.y, h: 16, roll: 0, mirror: false }; // mirror: framed in the shop's mirror
 const eye = { x: cam.x, y: cam.y, h: cam.h, lead: 0, trauma: 0, punch: 0 }; // smoothed camera before shake
 const TIME_SCALE = 1.2; // research: same trajectories, ~20% snappier
 let freeze = 0, slowT = 0, slowK = 1, cineT = 0; // cineT: the reveal's close-up, s left
@@ -207,12 +207,12 @@ function handle(e) {
 // next run starts as a dragon even if this one ends in a wipeout.
 function awaken() {
   awoke = true; save.won = true; storeSave(save);
-  hitStop(0.15, 1.6, 0.35); cineT = 3.4;
+  hitStop(0.15, 1.6, 0.35); cineT = 4.2; hush(4200); // nothing else gets to talk over this
   view.fx('awaken', { look: look() });
   audio.play('awaken');
   eye.trauma += 0.6;
-  setTimeout(() => mode === 'run' && toast('登竜門', 'great'), 900);
-  setTimeout(() => mode === 'run' && toast('THE KOI BECAME A DRAGON', 'info'), 1700);
+  setTimeout(() => mode === 'run' && toast('登竜門', 'gate'), 900);
+  setTimeout(() => mode === 'run' && toast('THE KOI BECAME A DRAGON', 'caption'), 1700);
 }
 
 // ------------------------------------------------------------------ camera
@@ -223,7 +223,7 @@ let camT = 0;
 function updateCamera(dt, v) {
   const speed = Math.hypot(v.vx, v.vy);
   const alt = Math.max(0, v.y - T.h(v.x));
-  let h, lead, ty, m;
+  let h, lead, ty, m; cam.mirror = false;
   if (mode === 'run' || mode === 'results') {
     // zoom with speed, and far enough out that the ground below stays in frame (up to the 160 m cap);
     // narrow (portrait) screens zoom out further, or the lip and the landing ahead only show up ~0.4 s before you reach them
@@ -235,16 +235,17 @@ function updateCamera(dt, v) {
     // rider ~37% up from the bottom near the ground; higher up, keep the ground ≥10% above the bottom edge
     // but never let the rider climb past ~67% (the HUD and the toasts live above that)
     ty = Math.max(v.y - 0.17 * h, Math.min(v.y + 0.125 * h, v.y - alt + 0.4 * h));
-    if (cineT > 0) { h = 17; lead = 0; ty = v.y + 1.5; } // the reveal: close in, rider a little low (clear of the toasts)
+    if (cineT > 0) { h = (cineT > 2.7 ? 17 : 36) * Math.sqrt(tall); lead = 0; ty = v.y + 0.05 * h; } // the reveal: close in on him, then draw back until the whole dragon is in the frame
   } else if (mode === 'title') {
     h = 70; lead = 0; ty = 10;
   } else if ((m = mirror())) { // the shop: frame him in its mirror, so every purchase shows on him
-    h = Math.max(1.6 / (0.6 * m.h), 2.3 / (0.8 * m.w * aspect())); // ~1.6 m tall and ~2.3 m wide with his ride and tie
-    lead = -(m.cx - 0.5) * h * aspect(); ty = v.y + 0.75 - (0.5 - m.cy) * h;
+    const big = save.won; cam.mirror = true; // ~1.6 m tall and ~2.3 m wide with his ride and tie; a dragon takes more room
+    h = Math.max((big ? 4.3 : 1.6) / ((big ? 0.86 : 0.6) * m.h), (big ? 3.5 : 2.3) / (0.8 * m.w * aspect()));
+    lead = -(m.cx - 0.5) * h * aspect() + (big ? 0.2 : 0); ty = v.y + (big ? 1.35 : 0.75) - (0.5 - m.cy) * h;
   } else {
     h = 20; lead = Math.min(11, 0.3 * h * aspect()); ty = v.y + 0.125 * h - 2; // parked at the gate, looking down the in-run
   }
-  eye.h += (h - eye.h) * damp(h > eye.h ? 3 : cineT > 0 ? 5 : r.ride ? 2.5 : 1.2, dt);
+  eye.h += (h - eye.h) * damp(h > eye.h ? (cineT > 0 ? 1.6 : 3) : cineT > 0 ? 5 : r.ride ? 2.5 : 1.2, dt);
   eye.lead += (lead - eye.lead) * damp(3, dt);
   const tx = mode === 'title' ? 25 : v.x + eye.lead;
   eye.x += (tx - eye.x) * damp(8, dt);
@@ -270,7 +271,7 @@ function mirror() { // the shop's clear window, in screen fractions (null when h
 
 // ------------------------------------------------------------------ main loop
 
-const view_r = { x: 0, y: 0, a: 0, vx: 0, vy: 0, speed: 0, ground: true, ride: false, swim: 0, fall: -1, water: 1, tuck: false, boosting: false, glide: false, crashed: false, fuel: 0, t: 0 };
+const view_r = { x: 0, y: 0, a: 0, vx: 0, vy: 0, speed: 0, ground: true, ride: false, swim: 0, fall: -1, water: 1, stalled: false, tuck: false, boosting: false, glide: false, crashed: false, fuel: 0, t: 0 };
 let last = performance.now();
 function frame(now) {
   requestAnimationFrame(frame);
@@ -323,7 +324,7 @@ function frame(now) {
   Object.assign(view_r, {
     x: prev.x + (r.x - prev.x) * k, y: prev.y + (r.y - prev.y) * k, a: prev.a + da * k,
     vx: r.vx, vy: r.vy, speed: Math.hypot(r.vx, r.vy), ground: r.ground, tuck: r.tuck, ride: !!r.ride, swim: mode === 'run' ? r.swim : 0, fall: r.fall ? r.fall.i : -1, water: r.fall ? Math.max(0, r.left / r.fall.pays) : 1,
-    boosting: r.boosting && mode === 'run', glide: r.glide, crashed: r.crashed, fuel: st.fuel ? r.fuel / st.fuel : 0, t: r.t,
+    boosting: r.boosting && mode === 'run', stalled: r.stalled && !r.fall, glide: r.glide, crashed: r.crashed, fuel: st.fuel ? r.fuel / st.fuel : 0, t: r.t,
   });
   updateCamera(dt, view_r);
   view.frame(dt, view_r, cam);

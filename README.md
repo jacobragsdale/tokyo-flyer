@@ -75,6 +75,17 @@ node test/sim.mjs progress   # simulated playthroughs by a clumsy and a decent b
 
 [docs/design.md](docs/design.md) explains why the sky works the way it does.
 
+## Look
+
+Everything is drawn in code with Three.js: vector strokes, canvas atlases and shaders, no image files.
+
+- `src/mood.js` holds the colour script. Every part of the world reads its colours from there, and they move with progress.
+- `src/backdrop.js` is the sky, city, dragons and weather; `src/tower.js` and `src/sakura.js` are Tokyo Tower and the cherry trees.
+- `src/view.js` is the gameplay plane and the passes: scene, bloom, rider (after bloom, so he stays crisp),
+  then `src/grade.js`, which mirrors the frame in the wet street and grades it.
+
+[docs/art-direction.md](docs/art-direction.md) has the critique behind it and the rules to keep.
+
 ## The Dragon Gate (spoilers)
 
 The items are also a story: 登竜門, the legend of the carp that leaps the Dragon Gate waterfall and becomes a

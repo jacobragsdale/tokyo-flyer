@@ -6,8 +6,11 @@ import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { createBackdrop, Dragon, dragonMesh, PLAYER_DRAGON } from './backdrop.js';
+import { M, MS } from './mood.js';
+import { GradePass } from './grade.js';
+import { createTower } from './tower.js';
+import { createSakura } from './sakura.js';
 import { GOAL } from './items.js';
 import { GATE_X } from './sky.js';
 import { TN, C, neon, U, PREMUL, TUBE, Art, vecMaterial, ribbonMaterial, Ribbon, arc, rrect, createRider } from './rider.js';
@@ -16,7 +19,7 @@ const smooth = (a, b, x) => { const t = Math.min(Math.max((x - a) / (b - a), 0),
 const K = 2 * Math.tan(THREE.MathUtils.degToRad(20)); // visible height at z = 0 per metre of camera distance
 const BLOOM = 0.55;
 const GATES = [20, 24, 33, 43, 54, 66];
-const TOWER_X = GOAL + 30, TOWER_Z = -70;
+const TOWER_X = GOAL + 30;
 const RIDE_LEN = 78, RIDE_LEAD = 0.6; // the rideable dragon: body length, m, and how far down its back you land
 
 export function createView(canvas, T, hooks = {}) {
@@ -40,7 +43,8 @@ export function createView(canvas, T, hooks = {}) {
   const riderScene = new THREE.Scene(), riderPass = new RenderPass(riderScene, camera);
   riderPass.clear = false;
   composer.addPass(riderPass);
-  composer.addPass(new OutputPass());
+  const grade = new GradePass(U.uTime);
+  composer.addPass(grade);
 
   const uH = { value: 20 }, uPtScale = { value: 500 }, uAspect = { value: 1 };
   const backdrop = createBackdrop(scene, camera, { bolt: (delay, k) => { flashCol.copy(FLASH_BOLT).multiplyScalar(Math.min(2, k)); F.flash = Math.max(F.flash, 0.8); hooks.thunder?.(delay, k); } });
@@ -54,6 +58,11 @@ export function createView(canvas, T, hooks = {}) {
     const t = (x - GX) / -GX, t2 = t * t, t3 = t2 * t;
     return Math.min(T.h(x), (2 * t3 - 3 * t2 + 1) * gy0 + (t3 - 2 * t2 + t) * gm0 + (3 * t2 - 2 * t3) * KNOLL);
   };
+  // The same line as a table, for whoever needs hundreds of heights a frame (the reflection, the landing cue): a lookup
+  // makes no garbage. Doubled in length whenever a flight nears its end.
+  const GT = { x0: -400, step: 0.5, n: 0, h: new Float32Array(0) };
+  const pave = to => { const n = Math.ceil((to - GT.x0) / GT.step), h = new Float32Array(n); h.set(GT.h); for (let i = GT.n; i < n; i++) h[i] = ground(GT.x0 + i * GT.step); GT.h = h; GT.n = n; };
+  pave(9000);
   const CW = 64, SPC = 0.5, NCOL = CW / SPC + 1, SLOTS = 24, BOT = -900;
   const fillPos = new THREE.BufferAttribute(new Float32Array(SLOTS * NCOL * 6), 3).setUsage(THREE.DynamicDrawUsage);
   const fillTop = new THREE.BufferAttribute(new Float32Array(SLOTS * NCOL * 2), 1).setUsage(THREE.DynamicDrawUsage);
@@ -68,30 +77,42 @@ export function createView(canvas, T, hooks = {}) {
   const rimGeo = new THREE.BufferGeometry().setAttribute('position', rimPos).setAttribute('nrm', rimNrm).setIndex(tidx);
   const uRider = { value: new THREE.Vector3(0, 0, 0) };
   const fill = add(new THREE.Mesh(fillGeo, new THREE.ShaderMaterial({
-    uniforms: { uTime: U.uTime, uPx: { value: 0.03 }, uRider,
-      uLit: { value: C(TN.storm, 1.05) }, uMid: { value: C(TN.bg) }, uDeep: { value: C(TN.bg_dark) },
-      uSpill: { value: neon(TN.blue1, 0.018) }, uSpark: { value: neon(TN.blue6, 2.4) } },
+    uniforms: { uTime: U.uTime, uPx: { value: 0.03 }, uH, uCam: { value: new THREE.Vector2() }, uRider, uPool: { value: new THREE.Color() }, uGX: { value: new THREE.Vector2(GX, GOAL) },
+      uRoad: M.road, uDeep: M.roadD, uHaze: M.haze, uStreet: M.street, uPaint: { value: C('#cfd6ee', 0.5) }, uLamp: { value: C('#ffd9a8', 0.5) }, uSpark: { value: neon(TN.blue6, 1.2) } },
     vertexShader: `attribute float top; varying vec3 vW; varying float vTop;
       void main() { vW = position; vTop = top; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }`,
-    fragmentShader: `uniform float uTime, uPx; uniform vec3 uLit, uMid, uDeep, uSpill, uSpark, uRider; varying vec3 vW; varying float vTop;
-      float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-      void main() { // wet asphalt: a dark surface with a soft sheen of the rim light under it and puddle glints near the edge
-        float d = max(vTop - vW.y, 0.), zs = max(1., uPx * 10.), near = smoothstep(.07, .025, uPx);
-        vec3 c = mix(uLit, uMid, smoothstep(0., 1.2 * zs, d));
-        c = mix(c, uDeep, smoothstep(.8 * zs, 16. + 8. * zs, d));
-        float sheen = exp(-d / (1.4 * zs)) * (.55 + .45 * sin(vW.x * 1.3 / zs + 2. * sin(vW.x * .23 / zs)));
-        c += uSpill * (exp(-d / (.5 * zs)) + 4. * sheen * (.8 + .2 * sin(uTime * 1.3 + vW.x * .5)));
-        vec2 g = vec2(vW.x * 1.2, d * 5.), f = fract(g) - .5; float h = hash(floor(g));
-        float glint = step(.9, h) * smoothstep(.5, .1, abs(f.x)) * smoothstep(.16, 0., abs(f.y)) * (.35 + .65 * pow(max(0., sin(uTime * (.8 + 2. * h) + h * 40.)), 4.));
-        c += uSpark * .22 * glint * smoothstep(1.4, .05, d) * near;
-        vec2 q = vW.xy - uRider.xy;
-        c += uSpill * 2.5 * uRider.z * exp(-dot(q, q) * .25);
+    fragmentShader: `uniform float uTime, uPx, uH; uniform vec2 uCam, uGX; uniform vec3 uRoad, uDeep, uHaze, uStreet, uPaint, uLamp, uPool, uSpark, uRider; varying vec3 vW; varying float vTop;
+      float hash(vec2 p) { vec3 q = fract(vec3(p.xyx) * .1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+      float vn(vec2 p) { vec2 i = floor(p), f = fract(p); f *= f * (3. - 2. * f); return mix(mix(hash(i), hash(i + vec2(1., 0.)), f.x), mix(hash(i + vec2(0., 1.)), hash(i + 1.), f.x), f.y); }
+      float band(float x, float w, float px) { return 1. - smoothstep(w - px, w + px, abs(x)); }
+      void main() { // the street, seen from the kerb across it: it comes towards you as it drops, so paint nearer the camera is wider and faster
+        float d = max(vTop - vW.y, 0.), t = d / uH, k = 1. - min(.9 * t, .8), X = uCam.x + (vW.x - uCam.x) * k, px = uPx * k, near = smoothstep(.2, .06, uPx), zs = max(1., uPx * 10.);
+        vec3 c = mix(uRoad, uDeep, smoothstep(0., 1., d / (5. + 7. * zs)));
+        c *= .86 + .28 * vn(vec2(X * .22, d * 1.1)) * near;
+        c += uHaze * .30 * exp(-t * 26.) + uStreet * .035 * exp(-t * 40.); // the far kerb catches the city's light
+        float wear = .55 + .45 * vn(vec2(X * 1.7, d * 5.)), paint = 0.;
+        if (vW.x > 0.) {
+          float dash = band(mod(X, 9.) - 4.5, 2.1, px), at = X < 1000. ? 50. : 100., m = mod(X + at * .5, at) - at * .5, hund = mod(X + 50., 100.) - 50.;
+          paint = .5 * band(d - .5, .045, uPx) + dash * band(d - 2.4 , .1, uPx) + .8 * band(d - 6.2, .17, uPx) + band(m, .16, px) * step(.5, d) * step(d, 6.2) * step(40., X);
+          paint += band(hund, 2.2, px) * step(40., X) * band(mod(d, 1.1) - .55, .27, uPx) * step(.6, d) * step(d, 6.) * .8; // a zebra crossing every hundred metres
+          float fin = X - uGX.y; // the finish: a chequered band across the road
+          paint = mix(paint, 1.5 * step(.5, fract(fin * .5)) * step(.5, fract(d * .5)) + 1.5 * step(fract(fin * .5), .5) * step(fract(d * .5), .5), band(fin, 2., px) * step(d, 6.2));
+        } else if (vW.x < uGX.x) { // the in-run: a jointed deck under lamplight, one warm pool per lamp post
+          paint = .35 * band(mod(X, 4.) - 2., .02, px) * step(d, 5.) + .55 * band(d - .42, .035, uPx);
+          float l = mod(vW.x + 113. - 1.4, 15.) - 1.; l = l > 7.5 ? l - 15. : l;
+          c += uLamp * .62 * exp(-l * l * .16 - d * .5) * (.7 + .3 * wear);
+        }
+        c += uPaint * min(paint, 1.5) * wear * near * exp(-t * 3.2) * .3;
+        vec2 g = vec2(X * 1.2, d * 5.), f = fract(g) - .5; float h = hash(floor(g)); // drops catching the neon
+        c += uSpark * .16 * step(.92, h) * smoothstep(.5, .1, abs(f.x)) * smoothstep(.16, 0., abs(f.y)) * pow(max(0., sin(uTime * (.8 + 2. * h) + h * 40.)), 4.) * exp(-d * .5) * smoothstep(.07, .025, uPx);
+        vec2 q = (vW.xy - uRider.xy) / vec2(1.6, 1.) / zs;
+        c += uPool * uRider.z * exp(-dot(q, q) * .35);
         gl_FragColor = vec4(c, 1.);
       }`,
   })), 0);
 
   const rimU = { uTime: U.uTime, uPxK: U.uPxK, uGoal: { value: GOAL },
-    uRim: { value: neon(TN.cyan, 1.35) }, uIn: { value: neon(TN.blue, 1.15) }, uStud: { value: neon(TN.blue6, 2.2) },
+    uRim: { value: neon(TN.cyan, 1.15) }, uIn: { value: neon(TN.blue, 1.0) }, uStud: { value: neon(TN.blue6, 1.8) }, uDrop: { value: new THREE.Vector4(0, 1, 0, 0) }, uDropC: { value: new THREE.Color() },
     uPop: { value: neon(TN.magenta2, 2.2) }, uHot: { value: neon(TN.blue6, 1.6) } };
   add(new THREE.Mesh(rimGeo, new THREE.ShaderMaterial({
     ...PREMUL, depthTest: false, uniforms: rimU,
@@ -102,7 +123,7 @@ export function createView(canvas, T, hooks = {}) {
         vS = nrm.z; vW = position.xy;
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position.xy + nrm.xy * nrm.z * 3.3 * w, 0., 1.);
       }`,
-    fragmentShader: `uniform float uTime, uGoal; uniform vec3 uRim, uIn, uStud, uPop, uHot; varying float vS; varying vec2 vW;
+    fragmentShader: `uniform float uTime, uGoal; uniform vec3 uRim, uIn, uStud, uPop, uHot, uDropC; uniform vec4 uDrop; varying float vS; varying vec2 vW;
       ${TUBE}
       void main() {
         float d = abs(vS), aa = fwidth(d) * .75, x = vW.x;
@@ -114,6 +135,8 @@ export function createView(canvas, T, hooks = {}) {
           if (x > -2.2) c = uPop * (.85 + .3 * sin(uTime * 9.));
         }
         if (abs(x - uGoal) < 1.2) c = uHot * (step(.5, fract(x * 2.)) + .4);
+        float q = (x - uDrop.x) / uDrop.y; // where the flight path meets the street: the line itself says if you're lined up with it
+        c = mix(c, uDropC, uDrop.z * smoothstep(1., .55, abs(q))) + uDropC * uDrop.z * .8 * smoothstep(.1, 0., abs(abs(q) - .92));
         gl_FragColor = vec4(tube(c, d, aa, .3), 0.);
       }`,
   })), 13);
@@ -228,7 +251,6 @@ export function createView(canvas, T, hooks = {}) {
   for (let d = 5500; d <= 20000; d += 500) MARKS.push(d);
   W.z = 0.1;
   for (const d of MARKS) if (d <= 1000) { const y = T.h(d), big = d % 50 === 0; W.line([d, y - (big ? 0.45 : 0.3), d, y + (big ? 0.35 : 0.2)], neon(TN.fg, big ? 1.8 : 1.2), big ? 0.02 : 0.014); }
-  buildTower(W, TOWER_X, T.h(TOWER_X) - 25, TOWER_Z);
   const worldGeo = W.geometry(), worldCol = worldGeo.attributes.col, baseCol = worldCol.array.slice();
   add(new THREE.Mesh(worldGeo, vecMaterial()), 10);
 
@@ -266,7 +288,7 @@ export function createView(canvas, T, hooks = {}) {
   add(new THREE.Mesh(labelGeo, new THREE.ShaderMaterial({
     ...PREMUL, uniforms: { uAtlas: { value: atlasTex }, uH, uTime: U.uTime, uFlare, uInk: { value: C(TN.bg_dark) } },
     vertexShader: `attribute vec4 lA, lB, lC, lD; uniform float uH, uTime; uniform vec2 uFlare;
-      varying vec2 vUv, vQ, vHalf; varying vec4 vD;
+      varying vec2 vUv, vQ, vHalf; varying vec4 vD; varying float vVis;
       void main() {
         float lvl = lA.w, s = lvl > 2.5 ? 1. : clamp(uH / 26., 1., 6.);
         float vis = lvl < .5 ? 1. - smoothstep(40., 58., uH) : lvl < 1.5 ? 1. - smoothstep(105., 150., uH) : 1.;
@@ -274,19 +296,20 @@ export function createView(canvas, T, hooks = {}) {
         s *= 1. + .45 * fl;
         vD = vec4(lD.rgb * (1. + 2.5 * fl), lD.a); vUv = mix(lC.xy, lC.zw, uv); vQ = position.xy * lB.zw; vHalf = lB.zw * .5;
         vec2 p = lA.xy + (lB.xy + vQ) * s * step(.01, vis);
-        vD.rgb *= vis;
+        vVis = vis;
         gl_Position = projectionMatrix * modelViewMatrix * vec4(p, lA.z, 1.);
       }`,
-    fragmentShader: `uniform sampler2D uAtlas; uniform vec3 uInk; varying vec2 vUv, vQ, vHalf; varying vec4 vD;
+    fragmentShader: `uniform sampler2D uAtlas; uniform vec3 uInk; varying vec2 vUv, vQ, vHalf; varying vec4 vD; varying float vVis;
       void main() {
         if (vD.a < .5) {
           float a = texture2D(uAtlas, vUv).a, g = textureLod(uAtlas, vUv, 3.2).a;
-          gl_FragColor = vec4(vD.rgb * (a + .55 * g * (1. - a)), 0.);
+          gl_FragColor = vec4(vD.rgb * (a + .38 * g * (1. - a)), a);
         } else if (vD.a < 1.5) {
           vec2 q = abs(vQ) - vHalf + .1; float sd = length(max(q, 0.)) + min(max(q.x, q.y), 0.) - .1, aa = fwidth(sd);
           float body = 1. - smoothstep(-aa, aa, sd), ring = 1. - smoothstep(.03 - aa, .03 + aa, abs(sd + .06));
-          gl_FragColor = vec4(uInk * body * .9 + vD.rgb * (ring + .12 * exp(-abs(sd) * 12.)), body * .9);
+          gl_FragColor = vec4(uInk * body * .96 + vD.rgb * (ring + .1 * exp(-abs(sd) * 12.)), body * .96);
         } else gl_FragColor = vec4(vD.rgb, 1.);
+        gl_FragColor *= vVis; // the whole board goes as the camera pulls out: numbers, plate and pole
       }`,
   })), 12);
   let nLab = 0;
@@ -313,22 +336,22 @@ export function createView(canvas, T, hooks = {}) {
     nLab = 0;
     for (const d of MARKS) {
       const y = T.h(d), lvl = d % 100 === 0 ? 2 : d % 50 === 0 ? 1 : 0, n = String(d).length, w = 0.5 + 0.36 * n;
-      const edge = lvl === 2 ? neon(TN.magenta2, 1.6) : lvl === 1 ? neon(TN.cyan, 1.5) : neon(TN.blue, 1.2);
+      const edge = lvl === 2 ? C(TN.magenta2, 1.3) : lvl === 1 ? C(TN.cyan, 1.15) : C(TN.blue, 0.95);
       lab(d, y, -1.4, lvl, 0, 0.3, 0.09, 2.6, null, C(TN.comment, 0.9), 2);
       lab(d, y, -1.4, lvl, 0, 1.75, w, 0.78, null, edge, 1);
-      text(String(d), d, y, -1.4, lvl, 0, 1.75, 0.5, neon(TN.fg, lvl === 2 ? 1.9 : 1.5));
+      text(String(d), d, y, -1.4, lvl, 0, 1.75, 0.5, C('#f2f5ff', 0.98));
     }
     GATES.forEach((h, i) => { const gx = T.gateX(h); text(String(i + 1), gx, T.h(gx), -0.44, 3, 0, 2.71, 0.3, i === gateSel ? neon(TN.yellow, 1.5) : neon(TN.yellow, 0.7)); });
-    const gy = T.h(GOAL), GO = neon(TN.orange, 1.6);  // finish board (scales with zoom like the distance boards)
+    const gy = T.h(GOAL), GO = C(TN.orange, 1.35);  // finish board (scales with zoom like the distance boards)
     for (const px of [-3.4, 3.4]) lab(GOAL, gy, -1.2, 2, px, 1.6, 0.16, 5, null, C(TN.comment, 0.9), 2);
     lab(GOAL, gy, -1.2, 2, 0, 4.6, 8.2, 2.9, null, GO, 1);
-    text('GOAL', GOAL, gy, -1.2, 2, 0, 5.05, 1.25, neon(TN.orange, 1.5));
-    text('東京タワー', GOAL, gy, -1.2, 2, 0, 3.8, 0.62, neon(TN.fg, 1.1)); // ≤ ~1.5: brighter text blooms into a blob (thin kana first)
-    text('龍門', DG.x, DG.y, -13.9, 3, 0, 2.7 * DG.k, 0.17 * DG.k, neon(TN.yellow, 0.9));
+    text('GOAL', GOAL, gy, -1.2, 2, 0, 5.05, 1.25, C('#ffd2a6', 1));
+    text('東京タワー', GOAL, gy, -1.2, 2, 0, 3.8, 0.62, C('#f2f5ff', 0.92));
+    text('龍門', DG.x, DG.y, -13.9, 3, 0, 2.7 * DG.k, 0.17 * DG.k, C('#ffd58a', 0.95));
     if (bestX >= 5) {
       const by = T.h(bestX);
-      text('BEST', bestX, by, -0.8, 2, 1.25, 3.3, 0.5, neon(TN.yellow, 1.7));
-      text(`${bestX.toFixed(bestX < 100 ? 1 : 0)}m`, bestX, by, -0.8, 2, 1.25, 2.7, 0.42, neon(TN.fg, 1.3));
+      text('BEST', bestX, by, -0.8, 2, 1.25, 3.3, 0.5, C('#ffd58a', 1.0));
+      text(`${bestX.toFixed(bestX < 100 ? 1 : 0)}m`, bestX, by, -0.8, 2, 1.25, 2.7, 0.42, C('#f2f5ff', 0.95));
     }
     for (const a of [lA, lB, lC, lD]) a.needsUpdate = true;
     labelGeo.instanceCount = nLab;
@@ -469,20 +492,26 @@ export function createView(canvas, T, hooks = {}) {
       float vn(vec2 p) { vec2 i = floor(p), f = fract(p); f *= f * (3. - 2. * f); float n = i.x + i.y * 57.;
         return mix(mix(h11(n), h11(n + 1.), f.x), mix(h11(n + 57.), h11(n + 58.), f.x), f.y); }
       void main() {
-        float hw = vF.z, top = vF.w, y = vP.y, g = y - vK.w * vP.x, zs = max(.55, uH / 45.), full = .25 + .75 * vK.z; // g: height above the sloping street
-        // zs: strands thicken as the camera pulls out
-        float x = vP.x + (1.2 * sin(y * .07 - uTime * 2.1 + vK.x) + .5 * sin(y * .19 - uTime * 3.7)) * smoothstep(0., 30., y);
-        float d = abs(x) / hw, side = smoothstep(1.06, .55, d), fade = 1. - smoothstep(.6, 1.05, y / top);
-        vec3 a = mix(uA, uG, vK.y), b = mix(uB, uGB, vK.y), c = vec3(0.);
-        for (int i = 0; i < 3; i++) { // strands of rain racing up, brightest at their leading drop
-          float k = float(i), w = (.42 + .33 * k) * zs, l = floor(x / w + k * 7.3), r = h11(l + k * 131. + vK.x * 17.), len = (8. + 13. * r) * sqrt(zs);
-          float f = fract((y - uTime * (24. + 20. * r + 9. * k)) / len + r * 9.), e = 1. - pow(abs(fract(x / w + k * 7.3) * 2. - 1.), 2.);
-          c += (a * .55 * f * f + b * pow(f, 14.)) * smoothstep(1., .95, f + .04 * (1. - e)) * e * step(.42 + .12 * k, h11(l * 3.7 + k + floor((y - uTime * (24. + 20. * r + 9. * k)) / len + r * 9.)));
+        float hw = vF.z, top = vF.w, y = vP.y, g = y - vK.w * vP.x, zs = max(.6, uH / 45.), full = .22 + .78 * vK.z; // g: height above the sloping street
+        // zs: the grain of the water coarsens as the camera pulls out
+        float x = vP.x + (.7 * sin(y * .05 - uTime * 2.1 + vK.x + vP.x * .21) + .35 * sin(y * .13 - uTime * 3.7 - vP.x * .4)) * smoothstep(0., 30., y);
+        float X = x / zs, Y = y / zs, d = abs(x) / hw;
+        // a long exposure of a waterfall, running backwards: soft sheets of light, finer threads inside them
+        float sheet = vn(vec2(X * .55 + vK.x, Y * .030 - uTime * .95)) * .6 + vn(vec2(X * 1.35 + 9., Y * .055 - uTime * 1.5)) * .4;
+        float thread = vn(vec2(X * 3.4 + vK.x * 3., Y * .085 - uTime * 2.6)), fine = vn(vec2(X * 8.5, Y * .14 - uTime * 4.4));
+        float side = smoothstep(1.08, .62 + .3 * thread, d), head = y / top + .22 * (sheet - .5), fade = 1. - smoothstep(.62, 1.04, head); // it breaks into threads at the sides and the crown
+        float silk = smoothstep(.34, .86, sheet), hair = pow(thread, 2.4) * (.35 + .65 * silk) + .8 * pow(fine, 5.) * silk;
+        float rise = pow(.5 + .5 * sin((y - abs(x) * .55) * .15 / sqrt(zs) - uTime * 7.), 10.) * smoothstep(1., .3, d); // arrowheads of light climbing it: this way is up
+        vec3 a = mix(uA, uG, vK.y), b = mix(uB, uGB, vK.y), c = a * (.10 + .75 * silk) + b * hair * .62 + b * rise * .16 * (.4 + silk);
+        for (int i = 0; i < 2; i++) { // single drops, racing ahead of the rest
+          float k = float(i), w = (.55 + .4 * k) * zs, l = floor(x / w + k * 7.3), r = h11(l + k * 131. + vK.x * 17.), len = (26. + 22. * r) * sqrt(zs);
+          float p = (y - uTime * (30. + 24. * r + 9. * k)) / len + r * 9., f = fract(p), e = 1. - pow(abs(fract(x / w + k * 7.3) * 2. - 1.), 2.);
+          c += b * pow(f, 22.) * smoothstep(1., .985, f) * e * e * step(.6, h11(l * 3.7 + k + floor(p)));
         }
-        float glow = .14 + .1 * vn(vec2(x * .12, y * .07 - uTime * 1.6)), foam = exp(-max(g, 0.) / (3.5 * zs)) * (.25 + .7 * vn(vec2(x * .7 / zs, y * .5 / zs - uTime * 3.)));
-        c = (c * full + a * (glow + foam * 1.1)) * side * fade + a * .5 * exp(-pow((d - .92) * 9., 2.)) * fade * step(d, 1.2) * .35;
-        float al = .34 * side * fade; // a dark bed under the water keeps it legible over the bright city
-        c *= mix(.7, 1., smoothstep(18., 50., uH)); // close up there's plenty of it
+        float mist = vn(vec2(x * .16 / zs + uTime * .2, g * .22 / zs - uTime * .9)), foam = exp(-max(g, 0.) / (4.2 * zs)) * (.35 + .9 * mist) + .30 * exp(-max(g, 0.) / (13. * zs)) * mist;
+        foam /= 1. + .7 * foam; c = c * full * side * fade * mix(.62, 1., smoothstep(.05, .75, d)) + (a * foam * 1.1 + b * foam * foam * .12) * smoothstep(1.26, .5, abs(vP.x) / hw); // clearer in the middle, where he swims
+        float al = (.30 + .16 * silk) * side * fade; // a dark bed under the water keeps it, and him, legible over the bright city
+        c *= mix(.62, 1., smoothstep(16., 50., uH)); // close up there's plenty of it
         gl_FragColor = vec4(c + uInk * al, al);
       }`,
   })), 11);
@@ -630,8 +659,12 @@ export function createView(canvas, T, hooks = {}) {
   };
 
   // ================================================================ air trail, speed lines, flash
-  const TN_ = 64, trail = new Ribbon(TN_, ribbonMaterial(neon(TN.cyan, 0.9), neon(TN.magenta2, 0.7), 0.28), 0.02);
+  // the main ribbon takes the colour of what he's doing; two finer ones peel off the wingtips when the air is working hard
+  const TN_ = 72, trail = new Ribbon(TN_, ribbonMaterial(neon(TN.cyan, 0.9), neon(TN.magenta2, 0.7), 0.28), 0.02);
   add(trail.mesh, 15);
+  const TRAIL = { cruise: [neon(TN.cyan, 0.8), neon(TN.magenta2, 0.42)], burn: [neon(TN.yellow, 1.25), neon(TN.magenta2, 0.6)], swim: [neon(TN.blue6, 1.1), neon(TN.blue1, 0.5)], gold: [neon(TN.yellow, 1.1), neon(TN.red1, 0.5)] };
+  const VN = 40, vapour = [0, 1].map(() => { const v = new Ribbon(VN, ribbonMaterial(C('#dfeaff', 0.42), C('#8fb0ff', 0.12), 0.5), 0.01); add(v.mesh, 15); v.ring = new Float32Array(VN * 4); return v; }); // ring: x, y, t, strength
+  let vHead = 0, vN = 0;
   const trailRing = new Float32Array(TN_ * 3); // x, y, t
   let trailHead = 0, trailN = 0, trailLive = false;
 
@@ -669,27 +702,15 @@ export function createView(canvas, T, hooks = {}) {
   flash.visible = false;
   const flashCol = new THREE.Color();
 
-  // ================================================================ Tokyo Tower searchlights (seen from far away)
-  const SL_Y = T.h(TOWER_X) - 25 + 232, slBuf = new THREE.BufferAttribute(new Float32Array(8 * 3), 3).setUsage(THREE.DynamicDrawUsage);
-  const searchlights = add(new THREE.Mesh(new THREE.BufferGeometry().setAttribute('position', slBuf)
-    .setAttribute('uv', new THREE.Float32BufferAttribute([0, -1, 0, 1, 1, -1, 1, 1, 0, -1, 0, 1, 1, -1, 1, 1], 2)).setIndex([0, 2, 1, 1, 2, 3, 4, 6, 5, 5, 6, 7]),
-  new THREE.ShaderMaterial({
-    ...PREMUL, uniforms: { uCol: { value: neon(TN.orange, 0.2) } },
-    vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
-    fragmentShader: `uniform vec3 uCol; varying vec2 vUv;
-      void main() { float u = vUv.x; gl_FragColor = vec4(uCol * pow(1. - u, 1.3) * (1. - vUv.y * vUv.y) * smoothstep(0., .02, u), 0.); }`,
-  })), 9);
-  const aimBeams = t => {
-    const P = slBuf.array;
-    for (let b = 0; b < 2; b++) { // two slow crossing sweeps above the top deck
-      const a = Math.PI / 2 + (b ? -0.42 : 0.42) + 0.3 * Math.sin(t * 0.19 + b * 2.4), L = 900;
-      const ca = Math.cos(a), sa = Math.sin(a), o = b * 12, w = L * 0.035;
-      P[o] = TOWER_X - sa * 1.5; P[o + 1] = SL_Y + ca * 1.5; P[o + 3] = TOWER_X + sa * 1.5; P[o + 4] = SL_Y - ca * 1.5;
-      P[o + 6] = TOWER_X + ca * L - sa * w; P[o + 7] = SL_Y + sa * L + ca * w; P[o + 9] = TOWER_X + ca * L + sa * w; P[o + 10] = SL_Y + sa * L - ca * w;
-      P[o + 2] = P[o + 5] = P[o + 8] = P[o + 11] = TOWER_Z;
-    }
-    slBuf.needsUpdate = true;
-  };
+  // ================================================================ Tokyo Tower, and cherry trees along the way down
+  const tower = createTower(TOWER_X, T.h(TOWER_X) - 25);
+  scene.add(tower.group);
+  {
+    let q = 7; const rnd = () => ((q = (q * 48271) % 2147483647) / 2147483647), spots = [];
+    for (let x = -124; x < KX - 1; x += 7 + 9 * rnd()) spots.push({ x, y: T.h(x) - 1.6, z: -3.4 - 8 * rnd(), h: 5.6 + 3.6 * rnd(), k: 1 });
+    for (let x = 34; x < 1100; x += (14 + 26 * rnd()) * (1 + x / 500)) for (let i = 0, n = 1 + Math.floor(3 * rnd()); i < n; i++) { const px = x + i * 6; spots.push({ x: px, y: T.h(px) - 1.2, z: -7 - 12 * rnd(), h: 5 + 3 * rnd(), k: 0.5 }); }
+    add(createSakura(spots), 9);
+  }
 
   // ================================================================ rider
   const rider = createRider();
@@ -708,15 +729,23 @@ export function createView(canvas, T, hooks = {}) {
   pdMesh.material.depthTest = false; pdMesh.visible = false;
   const pd = new Dragon(PLAYER_DRAGON, 0, pdMesh.geometry.attributes.position.array, null);
   pd.step = 0.15; // trail spacing, m: 256 points hold ~38 m of path, more than the longest body
-  const PD = { init: false, x: 0, y: 0, grow: 1, wave: 1, bufH: 1000 };
+  const PD = { init: false, posed: false, x: 0, y: 0, grow: 1, wave: 1, bufH: 1000 };
+  // In the shop's mirror he lies in loops, all of him in the frame (a meander, laid back from the head: [dx, dy] per 15 cm).
+  // Launching doesn't undo it: the loops just run out behind him as he slides off.
+  const COIL = new Float32Array(512);
+  for (let i = 0, x = 0, y = 0; i < 256; i++) {
+    COIL[i * 2] = x; COIL[i * 2 + 1] = y;
+    const d = i * 0.15, a = d < 8.6 ? 1.72 + 1.78 * Math.sin((d * Math.PI * 2) / 5.9 + 0.9) : 2.5; x += Math.cos(a) * 0.15; y += Math.sin(a) * 0.15;
+  }
   function feedDragon(dt, r, s, cam) {
     const hx = rider.world.hx, hy = rider.world.hy;
-    if (!PD.init || Math.hypot(hx - PD.x, hy - PD.y) > 25) { // first frame or a teleport (back to the gate): lay the body up the slope
+    if (pdMesh.visible && cam.mirror && !PD.posed) { pd.settle(hx, hy, (d, out) => { const i = Math.min(255, Math.round(d / 0.15)) * 2; out[0] = hx + COIL[i]; out[1] = hy + COIL[i + 1]; }); PD.init = PD.posed = true; }
+    else if (!PD.init || Math.hypot(hx - PD.x, hy - PD.y) > 25) { // first frame or a teleport (back to the gate): lay the body up the slope
       const off = hy - T.h(hx), c = 1 / Math.hypot(1, T.slope(hx));
       pd.settle(hx, hy, (d, out) => { out[0] = hx - d * c; out[1] = T.h(out[0]) + off; });
       PD.init = true;
     } else { pd.hx = hx; pd.hy = hy; pd.advance(); }
-    PD.x = hx; PD.y = hy;
+    PD.x = hx; PD.y = hy; if (!cam.mirror) PD.posed = false;
     if (!pdMesh.visible) return;
     PD.wave += ((r.ground ? 0.3 : 1) - PD.wave) * (1 - Math.exp(-dt * 3)); // lies low on the ground, swims in the air
     pd.L = Math.min(34, 8 * s) * PD.grow;
@@ -729,7 +758,7 @@ export function createView(canvas, T, hooks = {}) {
   // ================================================================ API
   // per-frame scalars: object fields are updated in place by V8, closure `let` doubles get re-boxed on every write
   const F = { t: 0.5, lastA: 0.5, spray: 0.5, spark: 0.5, light: 0.5, flash: 0.5, kick: 0.5, mile: 0.5, mileX: 0.5, trailLast: 0.5, drops: 0.5, wake: 0.5,
-    swim: 0.5, signT: 0.5, signNear: 0.5, signFlash: 0.5, vx: 0.5 };
+    swim: 0.5, rib: 0.5, pull: 0.5, vapLast: 0.5, vapOff: 0.5, signT: 0.5, signNear: 0.5, signFlash: 0.5, vx: 0.5 };
   for (const k in F) F[k] = 0;
   const QCOL = { perfect: neon(TN.green1, 2.2), good: neon(TN.blue, 2), sketchy: neon(TN.orange, 2), crash: neon(TN.red, 2.2) };
   const WATER = C(TN.blue5, 0.85), MIST = C(TN.blue, 0.5), CLOUD = C(TN.magenta, 0.45), WARM = neon(TN.yellow, 2.2), PINK = neon(TN.magenta2, 1.6), CYAN = neon(TN.cyan, 2.2), WHITE = neon(TN.fg, 2.2);
@@ -771,7 +800,7 @@ export function createView(canvas, T, hooks = {}) {
     lanterns.instanceMatrix.needsUpdate = ringsBack.instanceMatrix.needsUpdate = true;
     bestX = best; layoutLabels();
     setBeam(0, best, 34, 0.06, GOLD, best >= 5 ? 1 : 0);
-    trailN = 0; trailLive = false; trail.commit(0);
+    trailN = 0; trailLive = false; trail.commit(0); vN = 0; for (const v of vapour) v.commit(0);
     rider.reset();
   }
 
@@ -853,17 +882,38 @@ export function createView(canvas, T, hooks = {}) {
         break;
       case 'awaken': { // the reveal: lightning finds him, his glasses fly off, and a dragon unfurls along the path his tie traced
         const bx = rider.world.hx, by = rider.world.hy, top = camera.position.y + (camera.position.z + 60) * Math.tan(THREE.MathUtils.degToRad(20));
-        burst(60, SPARK, bx, by, 0, 0, 16, 0.16 * s, 0.9, GOLD2); burst(40, GLITTER, bx, by, 0, 0, 10, 0.2 * s, 1.4, KOI_RED);
+        burst(70, SPARK, bx, by, 0, 0, 17, 0.12 * s, 0.9, GOLD2); burst(26, GLITTER, bx, by, 0, 0, 12, 0.08 * s, 1.5, KOI_RED); burst(30, GLITTER, bx, by, 0, 0, 7, 0.06 * s, 1.8, GOLD2);
         for (const [R, dur, col] of [[6, 0.5, WHITE], [10, 0.8, GOLD2], [15, 1.2, KOI_RED]]) ring(bx, by, R * s, 0.08 * s, dur, col);
-        Object.assign(SPX, { t: 0, x: bx - 0.5 * s, y: by + 0.2 * s, vx: F.vx * 0.5, vy: 6, a: 0, w: 9, k: 1.6 * s });
+        Object.assign(SPX, { t: 0, x: bx - 0.5 * s, y: by + 0.2 * s, vx: F.vx * 0.35, vy: 3.5, a: 0, w: 7, k: 0.8 * s });
         rider.shed(1);
         flashCol.copy(FLASH_WAKE); F.flash = 1; F.kick = Math.max(F.kick, 0.8);
-        if (d.look) backdrop.setLook(d.look);
+        if (d.look) backdrop.setLook({ ...d.look, slow: true }); // the sky takes its time to open
         backdrop.strike(bx - 4 * s, top, by, -60, 2); backdrop.escort();
         rain = d.look?.rain ?? rain; F.wake = F.t;
         break;
       }
     }
+  }
+
+  // The landing cue: follow the flight path down to the street and light the stretch where it meets, green when the
+  // rider's angle suits the slope there, amber when it's off, red when it would end badly. It tightens as he drops.
+  const OK = neon(TN.green1, 1.3), OFF = neon(TN.orange, 1.25), BAD = neon(TN.red1, 1.1), POOL = C(TN.blue1, 0.1), POOL_HOT = C(TN.orange, 0.3);
+  function aimDrop(dt, r, s) {
+    const u = rimU.uDrop.value; let k = 0;
+    if (!r.ground && !r.crashed && r.x > 0 && r.swim < 0.1) {
+      let x = r.x, y = r.y, vy = r.vy, t = 0, slope = 0; const H = GT.h, last = GT.n - 2;
+      for (; t < 1.5; t += 0.05) {
+        const q = Math.min(Math.max((x - GT.x0) / GT.step, 0), last), j = Math.floor(q); slope = (H[j + 1] - H[j]) / GT.step;
+        if (y <= H[j] + (H[j + 1] - H[j]) * (q - j)) break;
+        x += r.vx * 0.05; y += vy * 0.05; vy -= r.glide ? 0 : 0.49;
+      }
+      if (t < 1.5 && t > 0) {
+        const da = r.a - Math.atan(slope), off = Math.abs(Math.atan2(Math.sin(da), Math.cos(da))) * 57.3;
+        k = smooth(1.5, 0.9, t); u.x = x; u.y = (1.6 + 5 * t) * Math.max(1, s * 0.8);
+        rimU.uDropC.value.lerp(off < 14 ? OK : off < 34 ? OFF : BAD, u.z < 0.05 ? 1 : 1 - Math.exp(-dt * 14));
+      }
+    }
+    u.z += (k - u.z) * (1 - Math.exp(-dt * (k > u.z ? 16 : 7)));
   }
 
   let dprSeen = 0;
@@ -884,12 +934,13 @@ export function createView(canvas, T, hooks = {}) {
     const roll = cam.roll || 0, D = cam.h / K, s = scale(cam.h);
     camera.position.set(cam.x, cam.y, D); camera.rotation.z = roll;
     camera.near = Math.min(6, Math.max(0.5, D * 0.05)); camera.far = D + 30000; camera.updateProjectionMatrix(); // backdrop snow lives ≥ 7 m from the eye
-    uH.value = cam.h; fill.material.uniforms.uPx.value = D * U.uPxK.value;
+    uH.value = cam.h; fill.material.uniforms.uPx.value = D * U.uPxK.value; fill.material.uniforms.uCam.value.set(cam.x, cam.y);
     const hw = cam.h * 0.5 * (camera.aspect * Math.abs(Math.cos(roll)) + Math.abs(Math.sin(roll)));
     stream(cam.x - hw - 8, cam.x + hw + 8);
     backdrop.update(dt, F.t);
-    searchlights.visible = Math.abs(cam.x - TOWER_X) < 1200;
-    if (searchlights.visible) aimBeams(F.t);
+    if (cam.x + hw + 200 > GT.x0 + GT.n * GT.step) pave(2 * cam.x);
+    grade.aim(cam, camera.aspect, hw, rain, GT);
+    tower.update(F.t, camera.position, K / 2, camera.aspect);
 
     // rider (+ the reveal's hand-over to the dragon form) + light pool on the ground
     if (F.wake > 0) {
@@ -915,6 +966,8 @@ export function createView(canvas, T, hooks = {}) {
     if (r.fall >= 0 && r.fall < fallN && flB.array[r.fall * 4 + 2] !== r.water) { flB.array[r.fall * 4 + 2] = r.water; flB.needsUpdate = true; }
     F.light += ((r.ground && !r.ride && !r.crashed ? 0.35 + Math.min(0.65, r.speed / 25) : 0) - F.light) * (1 - Math.exp(-dt * 8));
     uRider.value.set(r.x, r.y + 0.3, F.light);
+    fill.material.uniforms.uPool.value.copy(r.boosting ? POOL_HOT : POOL);
+    aimDrop(dt, r, s);
 
     // water spray off the wet ground while grounded (the storm cloud hovers: it sheds puffs of mist instead), heavier in a tuck or a carve
     const ca = Math.cos(r.a), sa = Math.sin(r.a), turn = Math.abs(r.a - F.lastA) / Math.max(dt, 1e-3); F.lastA = r.a;
@@ -973,11 +1026,29 @@ export function createView(canvas, T, hooks = {}) {
     if (trailN > 1) {
       const P = trail.pts;
       for (let i = 0; i < trailN; i++) {
-        const j = ((trailHead - i) % TN_ + TN_) % TN_, u = Math.min(1, (F.t - trailRing[j * 3 + 2]) / 1.1);
-        P[i * 4] = trailRing[j * 3]; P[i * 4 + 1] = trailRing[j * 3 + 1]; P[i * 4 + 2] = u < 1 ? 0.12 * s * Math.sqrt(1 - u) * Math.min(1, i / 6) : 0; P[i * 4 + 3] = u;
+        const j = ((trailHead - i) % TN_ + TN_) % TN_, u = Math.min(1, (F.t - trailRing[j * 3 + 2]) / 1.35);
+        P[i * 4] = trailRing[j * 3]; P[i * 4 + 1] = trailRing[j * 3 + 1]; P[i * 4 + 2] = u < 1 ? s * (0.09 + 0.10 * F.rib) * (1 - u) * Math.min(1, i / 5) : 0; P[i * 4 + 3] = u; // a comet's tail: full at the shoulder, tapering to nothing
       }
       trail.commit(trailN);
     }
+
+    const tc = r.boosting ? TRAIL.burn : r.swim > 0.2 ? TRAIL.swim : bestX > 20 && r.x > bestX ? TRAIL.gold : TRAIL.cruise, tk = 1 - Math.exp(-dt * 8), tu = trail.mesh.material.uniforms;
+    tu.uC0.value.lerp(tc[0], tk); tu.uC1.value.lerp(tc[1], tk);
+    F.rib += ((r.boosting || r.swim > 0.2 ? 1 : Math.min(1, r.speed / 60)) - F.rib) * tk;
+    // vapour off the wingtips: only when the wing is pulling or the dive is fast, so it means something
+    const pull = wv.tips > 0.9 && !r.ground && !r.crashed && !pdMesh.visible ? Math.min(1, smooth(20, 46, r.speed) * 0.8 + smooth(0.5, 1.8, turn) * smooth(12, 24, r.speed)) : 0;
+    F.pull += (pull - F.pull) * (1 - Math.exp(-dt * 6));
+    if (F.pull > 0.02 || vN) {
+      if (F.t - F.vapLast > 1 / 40) { vHead = (vHead + 1) % VN; vN = Math.min(VN, vN + 1); F.vapLast = F.t; }
+      for (let q = 0; q < 2; q++) {
+        const R = vapour[q].ring, P = vapour[q].pts, h = vHead * 4;
+        R[h] = q ? wv.t1x : wv.t0x; R[h + 1] = q ? wv.t1y : wv.t0y; R[h + 2] = F.t; R[h + 3] = wv.tips > 0.5 ? F.pull : 0;
+        for (let i = 0; i < vN; i++) { const j = ((vHead - i + VN) % VN) * 4, u = Math.min(1, (F.t - R[j + 2]) / 0.85); P[i * 4] = R[j]; P[i * 4 + 1] = R[j + 1]; P[i * 4 + 2] = u < 1 && R[j + 3] > 0.02 ? 0.055 * s * R[j + 3] * (1 - u) : 0; P[i * 4 + 3] = u; }
+        vapour[q].commit(vN); vapour[q].mesh.visible = vN > 1;
+      }
+      if (F.pull <= 0.02 && F.t - F.vapOff > 1) vN = 0;
+    }
+    if (F.pull > 0.02) F.vapOff = F.t;
 
     // speed lines (screen space), bloom kick, flash, milestone beam
     const v = r.speed, sl = 0.7 * Math.min(1, Math.max(0, (v - 25) / 25));
@@ -985,7 +1056,7 @@ export function createView(canvas, T, hooks = {}) {
     speedLines.visible = slU.uAlpha.value > 0.01;
     if (v > 1) slU.uDir.value.set(r.vx / v, r.vy / v);
     slU.uRider.value.set(((r.x - cam.x) / cam.h) * 2 / camera.aspect, ((r.y - cam.y) / cam.h) * 2);
-    F.kick *= Math.exp(-dt * 3.5); bloom.strength = BLOOM + F.kick;
+    F.kick *= Math.exp(-dt * 3.5); bloom.strength = (cam.mirror ? 0.6 : 1) * BLOOM + F.kick; // the mirror is a portrait: gentler light
     F.flash *= Math.exp(-dt * 14); flash.visible = F.flash > 0.01; flashU.uCol.value.copy(flashCol).multiplyScalar(F.flash);
     if (F.mile > 0) { F.mile = Math.max(0, F.mile - dt * 0.9); setBeam(1, F.mileX, 60, 0.1, MILE, F.mile * F.mile); }
 
@@ -999,40 +1070,4 @@ export function createView(canvas, T, hooks = {}) {
   renderer.setRenderTarget(null);
 
   return { setLoadout, startRun, collect, fx, frame, resize, debug: { renderer, scene, camera, composer } };
-}
-
-// Tokyo Tower: orange/white lattice of neon strokes, lit decks, blinking antenna, warm halo visible from afar.
-function buildTower(a, X, Y, Z) {
-  a.z = Z;
-  const hw = y => (y < 120 ? 6.5 + 36 * (1 - y / 120) ** 2.1 : y < 132 ? 11 : y < 220 ? 6.2 - (2.6 * (y - 132)) / 88 : y < 228 ? 4.8 : 2.8 - (1.4 * (y - 228)) / 34);
-  const LV = [0, 7, 14, 21, 29, 37, 46, 55, 65, 75, 86, 97, 108, 120, 132, 143, 154, 165, 176, 187, 198, 209, 220, 228, 239, 250, 262];
-  const WHITE = neon(TN.fg, 1.25), ORANGE = neon(TN.orange, 1.1), DIM = neon(TN.orange, 0.75), halo = neon(TN.orange, 0.034), z0 = C(0);
-  const band = y => ((y >= 46 && y < 55) || (y >= 86 && y < 97) || (y >= 154 && y < 165) || (y >= 198 && y < 209) || y >= 239 ? WHITE : ORANGE);
-  const ring = [], cols = [];
-  for (let i = 0; i < 24; i++) { // halo fan
-    const a0 = (i / 24) * Math.PI * 2, a1 = ((i + 1) / 24) * Math.PI * 2, R = 640;
-    ring.push(X, Y + 150, X + Math.cos(a0) * R, Y + 150 + Math.sin(a0) * R * 0.8, X + Math.cos(a1) * R, Y + 150 + Math.sin(a1) * R * 0.8);
-    cols.push(halo, z0, z0);
-  }
-  a.glow(ring, cols);
-  for (const sx of [-1, 1]) {
-    const leg = [];
-    for (let y = 0; y <= 262; y += 3) leg.push(X + sx * hw(y), Y + y);
-    a.line(leg, ORANGE, 0.45);
-  }
-  for (let i = 0; i < LV.length - 1; i++) {
-    const y0 = LV[i], y1 = LV[i + 1], w0 = hw(y0 + 0.01), w1 = hw(y1 - 0.01), c = band(y0);
-    if (y0 === 120 || y0 === 220) continue; // decks
-    a.line([X - w0, Y + y0, X + w0, Y + y0], c, 0.22);
-    a.line([X - w0, Y + y0, X + w1, Y + y1], c === WHITE ? c : DIM, 0.14).line([X + w0, Y + y0, X - w1, Y + y1], c === WHITE ? c : DIM, 0.14);
-    if (y0 < 120) a.line([X - w0 * 0.5, Y + y0, X - w1 * 0.5, Y + y1], DIM, 0.1).line([X + w0 * 0.5, Y + y0, X + w1 * 0.5, Y + y1], DIM, 0.1);
-  }
-  a.line(arc(X, Y, 26, 40, 0, Math.PI, 16), ORANGE, 0.35);
-  for (const [y0, y1, w, win] of [[120, 132, 11.5, neon(TN.yellow, 2.4)], [220, 228, 5.2, neon(TN.blue6, 2.6)]]) {
-    a.shape([X - w, Y + y0, X + w, Y + y0, X + w, Y + y1, X - w, Y + y1], C(TN.bg_dark1), WHITE, 0.25, 0.9);
-    for (let y = y0 + 3; y < y1 - 1; y += 4) a.line([X - w + 1, Y + y, X + w - 1, Y + y], win, 0.28);
-    a.dot(X - w, Y + y1, 2.5, neon(TN.red, 3), 1, 1).dot(X + w, Y + y1, 2.5, neon(TN.red, 3), 1, 1);
-  }
-  for (let y = 262; y < 300; y += 6) a.line([X, Y + y, X, Y + Math.min(300, y + 6)], (y / 6) % 2 ? WHITE : ORANGE, 0.3);
-  a.dot(X, Y + 301, 5, neon(TN.red, 4), 1, 1);
 }

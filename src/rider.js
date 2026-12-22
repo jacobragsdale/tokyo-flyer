@@ -5,6 +5,7 @@
 // disguised turn into a koi (items.js DRIFT) before the Dragon Gate makes him a dragon.
 import * as THREE from 'three';
 import { stage } from './items.js';
+import { M, MS } from './mood.js';
 
 export const TN = {
   bg: '#1a1b26', bg_dark: '#16161e', bg_dark1: '#0c0e14', bg_highlight: '#292e42', storm: '#24283b', terminal_black: '#414868',
@@ -44,6 +45,9 @@ attribute vec2 bv; uniform mat3 uBones[NB]; uniform vec4 uSel;
 #endif
 uniform float uPxK, uTime;
 varying vec4 vCol; varying vec2 vS;
+#ifdef RIM
+uniform vec3 uKeyDir; varying float vRim;
+#endif
 void main() {
   vec2 p = position.xy, n = nrm.xy;
   vCol = col; vS = vec2(nrm.z, kw.x);
@@ -55,6 +59,16 @@ void main() {
   mat3 m = uBones[int(bv.x + .5)];
   p = (m * vec3(p, 1.)).xy;
   if (kw.x > .5) n = normalize(mat2(m) * n + 1e-6) * length(n);
+#endif
+#ifdef RIM
+  // the same drawing, once more behind itself: every ink line a little fatter, in light. Only what sticks out past the
+  // silhouette stays visible, brightest on the side that faces the moon
+  if (kw.x > .5 && kw.x < 2.5) { gl_Position = vec4(0., 0., -2., 1.); return; }
+  vec4 rv = modelViewMatrix * vec4(p, position.z, 1.); float k = length(modelMatrix[0].xyz);
+  vec2 wn = normalize(mat2(modelMatrix[0].xy, modelMatrix[1].xy) * n * nrm.z + 1e-6);
+  vRim = kw.x > .5 ? uKeyDir.z + (1. - uKeyDir.z) * pow(max(dot(wn, uKeyDir.xy) * .5 + .5, 0.), 1.6) : .5;
+  if (kw.x > .5) rv = modelViewMatrix * vec4(p + n * nrm.z * (kw.y + max(.011, 1.25 * -rv.z * uPxK / k)), position.z, 1.);
+  gl_Position = projectionMatrix * rv; return;
 #endif
   if (kw.z > .5) vCol.rgb *= kw.z < 1.5 ? step(.5, fract(uTime * .8 + position.x * .7))
     : kw.z < 2.5 ? .25 + .75 * pow(max(.5 + .5 * sin(position.x * 1.4 - uTime * 8.), 0.), 3.)
@@ -68,8 +82,14 @@ void main() {
 }`;
 const VEC_FS = `
 uniform float uAlpha; varying vec4 vCol; varying vec2 vS;
+#ifdef RIM
+uniform vec3 uRimC; varying float vRim;
+#endif
 ${TUBE}
 void main() {
+#ifdef RIM
+  gl_FragColor = vec4(uRimC * vRim, 1.) * uAlpha; return;
+#endif
   vec3 c = vCol.rgb;
   float d = abs(vS.x);
   if (vS.y < .5) gl_FragColor = vec4(c * vCol.a, vCol.a);                                  // fill
@@ -79,12 +99,12 @@ void main() {
   gl_FragColor *= uAlpha;
 }`;
 
-export function vecMaterial({ bones, sel, depthTest = true } = {}) {
-  const uniforms = { uPxK: U.uPxK, uTime: U.uTime, uAlpha: { value: 1 } };
+export function vecMaterial({ bones, sel, depthTest = true, rim = null } = {}) {
+  const uniforms = { uPxK: U.uPxK, uTime: U.uTime, uAlpha: { value: 1 }, ...rim };
   if (bones) Object.assign(uniforms, { uBones: { value: bones }, uSel: { value: sel } });
   return new THREE.ShaderMaterial({
     ...PREMUL, depthTest, uniforms, vertexShader: VEC_VS, fragmentShader: VEC_FS,
-    defines: bones ? { SKIN: 1, NB: bones.length } : {},
+    defines: { ...(bones && { SKIN: 1, NB: bones.length }), ...(rim && { RIM: 1 }) },
   });
 }
 
@@ -290,7 +310,7 @@ export class Ribbon {
     const p = this.pts, P = this.pos.array, N = this.nrm.array, A = this.aux.array;
     for (let i = 0; i < count; i++) {
       const a = Math.max(i - 1, 0) * 4, b = Math.min(i + 1, count - 1) * 4;
-      let tx = p[b] - p[a], ty = p[b + 1] - p[a + 1]; const l = Math.hypot(tx, ty) || 1; tx /= l; ty /= l;
+      let tx = p[b] - p[a], ty = p[b + 1] - p[a + 1]; const l = Math.sqrt(tx * tx + ty * ty) || 1; tx /= l; ty /= l;
       for (let s = 0; s < 2; s++) {
         const o = (i * 2 + s) * 3;
         P[o] = p[i * 4]; P[o + 1] = p[i * 4 + 1]; P[o + 2] = this.z;
@@ -314,6 +334,7 @@ const PEARL = [[1.25, 1.55], [1.9, 0.75]]; // where the Flaming Pearl floats: ah
 const SNOUT = [0.9, 0.55];                 // rider space: the dragon form's head
 const ART = 1.15; // hero scale: reads better at the in-run zoom
 const HIP_X = -0.12, NECK = [0.02, 0.53], SHOULDER = [0.0, 0.44], HAND = [0.35, -0.19];
+const TIPS = [null, [-0.82, 0.98, 0.82, 0.98], null, [-0.95, 1.82, -1.4, 0.88], [-1.62, 0.7, -1.3, 0.15], [-1.0, 0.44, -0.75, -0.24]]; // glider space: the two points each one trails vapour from
 const LIP = [0.15, 0.11];    // head space: under the nose, where the dojō-hige (barbels) hang from
 const POLE = [-0.25, 1.42];  // glider space: top of the koinobori pole, where the carp is tied on
 // gliders: arm angle when deployed, hand-held (attached at the hand) or on the torso, open angle, art scale when open,
@@ -623,6 +644,18 @@ export function createRider() {
   const body = new THREE.Mesh(buildArt().geometry(), vecMaterial({ bones, sel, depthTest: false }));
   const { uAlpha } = body.material.uniforms;
   body.frustumCulled = false; body.renderOrder = 17;
+  // moonlight around his edge, and a pool of shade behind him: he reads against any window grid, sign or waterfall
+  const rimU = { uRimC: { value: new THREE.Color() }, uKeyDir: { value: new THREE.Vector3(0.62, 0.78, 0.3) } }; // direction to the light, and how much light the far side gets
+  const rim = new THREE.Mesh(body.geometry, vecMaterial({ bones, sel, depthTest: false, rim: rimU }));
+  rim.material.uniforms.uAlpha = uAlpha; rim.frustumCulled = false; rim.renderOrder = 15;
+  const shadeU = { uK: { value: 0.5 }, uAlpha };
+  const shade = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.ShaderMaterial({
+    ...PREMUL, depthTest: false, uniforms: shadeU,
+    vertexShader: 'varying vec2 vP; void main() { vP = position.xy * 2.; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
+    fragmentShader: 'uniform float uK, uAlpha; varying vec2 vP; void main() { float r = dot(vP, vP), a = uK * uAlpha * (1. - r) * (1. - r) * step(r, 1.); gl_FragColor = vec4(vec3(.006, .007, .012) * a, a); }',
+  }));
+  shade.frustumCulled = false; shade.renderOrder = 14; shade.position.set(-0.1, 0.62, 0); shade.scale.set(4.6, 3.8, 1);
+  const RIMS = { key: M.key.value, water: C(TN.blue5, 1.1), fire: C('#ffb068', 1.15), stall: C(TN.red, 1), cur: rimU.uRimC.value };
 
   const flameU = { uTime: U.uTime, uOn: { value: 0 }, uDia: { value: 0 }, uC0: { value: new THREE.Color() }, uC1: { value: new THREE.Color() }, uC2: { value: new THREE.Color() } };
   const flame = new THREE.Mesh(new THREE.PlaneGeometry(1, 1).translate(-0.5, 0, 0), new THREE.ShaderMaterial({
@@ -633,7 +666,7 @@ export function createRider() {
 
   const group = new THREE.Group();
   group.matrixAutoUpdate = false;
-  group.add(body);
+  group.add(shade, rim, body);
 
   // streamers, in world space: the tie (a tail, all along), the dojō-hige (barbels), the koinobori carp
   const TNP = 40, tie = new Ribbon(TNP, tieMaterial(), 0.05), tieU = tie.mesh.material.uniforms;
@@ -656,7 +689,7 @@ export function createRider() {
   const st = { sled: 0, glider: 0, booster: 0, open: 0, tumble: 0, spin: 0, squash: 0, flame: 0, crashed: false,
     torso: 0.12, head: 0, arm: 0, legs: 0, init: false, shed: 0 }; // shed: the tie outliving him at the reveal
   const look = { p: 0, stage: 0, dragon: false, n: 7 }; // outfit progress (items.js), dragon form, tie length (points)
-  const world = { x: 0, y: 0, nozzleA: 0, flame: 0, tier: 0, spark: null, hx: 0, hy: 0 }; // booster nozzle + dragon snout, world space
+  const world = { x: 0, y: 0, nozzleA: 0, flame: 0, tier: 0, spark: null, hx: 0, hy: 0, t0x: 0, t0y: 0, t1x: 0, t1y: 0, tips: 0 }; // booster nozzle + dragon snout, world space
   const W2 = { a: 0, b: 0, c: 0, d: 0, tx: 0, ty: 0 }; // current rider-local → world affine
   const P0 = [0, 0], P1 = [0, 0];
   const at = (m, x, y, out) => { // bone-space point → world
@@ -672,6 +705,7 @@ export function createRider() {
     const f = FL[pearl];
     if (f) { flameU.uC0.value.copy(f.c[0]); flameU.uC1.value.copy(f.c[1]); flameU.uC2.value.copy(f.c[2]); flameU.uDia.value = f.dia; }
     world.tier = pearl;
+    rim.visible = shade.visible = !look.dragon;
     tie.mesh.visible = !look.dragon || st.shed > 0.01;
     for (const b of barbels) b.mesh.visible = !look.dragon && look.stage >= 2;
     carp.mesh.visible = !look.dragon && st.glider === 2;
@@ -758,6 +792,15 @@ export function createRider() {
     group.matrix.set(ca, -sa, 0, tx, sa, ca, 0, ty, 0, 0, s, 0, 0, 0, 0, 1);
     group.matrixWorldNeedsUpdate = true;
     world.hx = W2.a * SNOUT[0] + W2.c * SNOUT[1] + W2.tx; world.hy = W2.b * SNOUT[0] + W2.d * SNOUT[1] + W2.ty;
+
+    // --- his rim light says what he's in: moonlight, water, fire, a stalled wing, lightning
+    const mood = r.swim > 0.2 ? RIMS.water : r.boosting ? RIMS.fire : r.stalled ? RIMS.stall : RIMS.key;
+    RIMS.cur.lerp(mood, 1 - Math.exp(-dt * 12)); if (MS.flash.value > 0.02) RIMS.cur.lerp(RIMS.key, MS.flash.value).multiplyScalar(1 + 0.25 * MS.flash.value);
+    shadeU.uK.value = damp(shadeU.uK.value, r.swim > 0.05 || r.fall >= 0 ? 0.7 : air ? 0.5 : 0.3, 6, dt);
+    // --- wingtips, for the vapour they draw (view.js)
+    const tip = TIPS[st.glider];
+    if (tip) { at(bones[BONE.GLIDER], tip[0], tip[1], P1); world.t0x = P1[0]; world.t0y = P1[1]; at(bones[BONE.GLIDER], tip[2], tip[3], P1); world.t1x = P1[0]; world.t1y = P1[1]; }
+    world.tips = tip ? st.open : 0;
 
     // --- booster flame
     const f = FL[world.tier];

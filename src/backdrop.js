@@ -7,6 +7,7 @@
 // so a per-run timer can't stall the schedules). hooks.bolt(delay, k) fires on every lightning strike. Seeded.
 // The Dragon class and its mesh are exported: the player's own dragon form is built with them.
 import * as THREE from 'three';
+import { M, MS, setMood, easeMood } from './mood.js';
 
 const TN = {
   bg_dark1: '#0c0e14', blue: '#7aa2f7', blue1: '#2ac3de', blue5: '#89ddff', cyan: '#7dcfff', teal: '#1abc9c',
@@ -34,6 +35,7 @@ const NEON = [TN.cyan, TN.blue1, TN.blue5, TN.blue, TN.magenta, TN.magenta2, TN.
   TN.cyan, TN.orange, TN.yellow, TN.red].map(vivid);
 const WARM = ['#b08850', '#a67c48', '#b8914f', '#9c6a40', '#b89868'];
 const COOL = ['#6d88b8', '#6a92b8', '#8a9cc0', '#5f9aa8', '#8088c0'];
+const LAMP = {}; // dimmed lamp colours, by colour and level
 const WORDS_V = ['居酒屋', 'ラーメン', 'カラオケ', 'ネオン', '東京', '龍', '夜', '寿司', '酒場', 'ホテル', '喫茶', '焼鳥', '花見', '夢'];
 const WORDS_H = ['東京', 'ラーメン', 'カラオケ', 'ネオン', '居酒屋', '龍', '夜', 'TOKYO', 'BAR', 'HOTEL', '渋谷', '新宿', '24H', '夜景'];
 const WORDS_ROOF = ['東京', 'TOKYO', 'BAR', 'HOTEL', 'ネオン', 'カラオケ', 'ラーメン', '24H', '夜']; // few strokes: stays legible when small
@@ -42,28 +44,29 @@ const GL_NOISE = `
 float hash(vec2 p) { vec3 q = fract(vec3(p.xyx) * .1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 float noise(vec2 p) { vec2 i = floor(p), f = fract(p); f *= f * (3. - 2. * f);
   return mix(mix(hash(i), hash(i + vec2(1., 0.)), f.x), mix(hash(i + vec2(0., 1.)), hash(i + 1.), f.x), f.y); }`;
-const WORLD_VS = `varying vec2 vW;
-void main() { vec4 w = modelMatrix * vec4(position, 1.); vW = w.xy; gl_Position = projectionMatrix * viewMatrix * w; }`;
+const WORLD_VS = `varying vec2 vW; varying float vSx;
+void main() { vec4 w = modelMatrix * vec4(position, 1.); vW = w.xy; gl_Position = projectionMatrix * viewMatrix * w; vSx = gl_Position.x / gl_Position.w * .5 + .5; }`; // vSx: across the screen, 0..1 (the planes face the camera, so it's linear)
 const PREMUL = { transparent: true, depthWrite: false, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor };
 
 // ------------------------------------------------------------------ skyline layers
 // Layers are designed in screen space: from the lip, each farther layer's roofline sits higher on screen,
 // so every layer peeks over the one in front; bases share one street level so the city reads as a valley.
+// sight: [from, to, max height]: a gap in the near blocks, so Tokyo Tower is in plain view from the start gate and the lip.
 const LAYERS = [
   { z: -180, rho: 5, px: 640, seed: 11, minH: 30, maxH: 82, tallH: 106, tallP: .06, minW: 10, maxW: 26, gap: 7, floor: 3.4, col: 2.3,
     body: ['#0d0e16', '#10111b', '#12131f', '#0b0c13'], rim: '#1c1f33', snow: '#646b8e', unlit: '#171a29',
     vsign: .5, hsign: .28, board: .14, tank: .25, mast: .15, shrine: .05, roof: .14, edge: .15, pagodas: 2, shop: true, mips: true,
-    neon: 2.1, fog: .02, valley: .55, fogH: 45 },
+    neon: 1.6, fog: .02, valley: .5, fogH: 40, far: 0, air: 1, sight: [20, 215, 50] },
   { z: -520, rho: 3, px: 512, seed: 23, minH: 30, maxH: 84, tallH: 134, tallP: .08, minW: 14, maxW: 34, gap: 9, floor: 3.6, col: 2.6,
     body: ['#131523', '#161829', '#181b2e', '#111320'], rim: '#23273e', snow: '#565d80', unlit: '#1b1e30',
     vsign: .45, roof: .2, board: .12, tank: .15, mast: .2, crown: .1, edge: .15, viaduct: 20, shop: true, mips: true,
-    neon: 1.9, fog: .1, valley: .6, fogH: 70 },
+    neon: 1.4, fog: .14, valley: .6, fogH: 80, far: .3, air: .8, sight: [70, 470, 78] },
   { z: -1300, rho: 1.25, px: 384, seed: 37, minH: 60, maxH: 172, tallH: 238, tallP: .07, minW: 22, maxW: 55, gap: 12, floor: 4.2, col: 3.2,
     body: ['#1a1e33', '#1d2138', '#20253d'], rim: '#2a2f4c', snow: '#4d5578', mast: .2, crown: .45, edge: .12,
-    neon: 1.7, fog: .22, valley: .5, fogH: 120, lights: .15 },
+    neon: 1.15, fog: .32, valley: .5, fogH: 170, lights: .15, far: .65, air: .5 },
   { z: -2800, rho: .5, px: 320, seed: 53, minH: 170, maxH: 380, tallH: 470, tallP: .05, minW: 40, maxW: 110, gap: 25, floor: 6, col: 5,
     body: ['#222744', '#252a4a', '#282e50'], rim: '#30365a', snow: '#474f72', mast: .25, crown: .3, skytree: 900,
-    neon: 1.35, fog: .42, valley: .45, fogH: 220, lights: .15 },
+    neon: .95, fog: .5, valley: .36, fogH: 330, lights: .15, far: 1, air: .3 },
 ];
 
 // Paints one seamless skyline tile (4096 px wide). Units in meters; y is height above the street.
@@ -81,6 +84,13 @@ function paintSkyline(o) {
   const font = m => { g.font = `bold ${Math.round(X(m))}px ${JP}`; g.textAlign = 'center'; g.textBaseline = 'middle'; };
   const beacon = (x, y) => rect(x - Math.max(.8, 1 / rho), y, Math.max(1.6, 2 / rho), Math.max(1.6, 2 / rho), '#ff0000');
 
+  const lamp = (c, k) => { const q = Math.round(k * 7) / 7, id = c + q; return LAMP[id] ??= dim(c, q * q); }; // (dim works in linear light)
+  const pane = (x, y, w, h, c, k) => { // one lit window: brighter towards the ceiling light, split by a mullion close up
+    rect(x, y, w, h, lamp(c, k * .72));
+    if (rho < 2) return;
+    rect(x, y + h * .5, w, h * .5, lamp(c, k));
+    if (rho > 4 && w < 3) rect(x + w * .46, y, .2, h, dark);
+  };
   const windows = (x, w, h) => {
     const style = r(), fh = o.floor, cw = o.col * (.85 + r() * .4), n = Math.floor((w - 2) / cw), x0 = x + (w - n * cw) / 2;
     const lit = .1 + r() * .45, tint = r() < .1 ? dim(pick(NEON), .42) : null, pal = r() < .55 ? WARM : COOL, cA = tint || pick(pal), cB = pick(pal);
@@ -92,7 +102,7 @@ function paintSkyline(o) {
       const floorOn = r() < lit;
       for (let i = 0; i < n; i++) {
         const band = style < .3, on = band ? floorOn && r() < .96 : r() < lit;
-        if (on) rect(x0 + i * cw + (band ? cw * .06 : cw * .2), y + fh * .28, band ? cw * .88 : cw * .6, fh * .46, r() < .8 ? cA : cB);
+        if (on) pane(x0 + i * cw + (band ? cw * .06 : cw * .2), y + fh * .28, band ? cw * .88 : cw * .6, fh * .46, r() < .8 ? cA : cB, band ? .86 : .62 + .38 * Math.sqrt(r()));
         else if (o.unlit && !band) rect(x0 + i * cw + cw * .2, y + fh * .28, cw * .6, fh * .46, o.unlit);
       }
     }
@@ -191,6 +201,7 @@ function paintSkyline(o) {
     let h = o.minH + (o.maxH - o.minH) * (.3 + .7 * district) * (.35 + .65 * r() ** 1.3);
     if (r() < o.tallP) h = o.tallH * (.85 + .15 * r());
     if (o.skytree && Math.abs(x + w / 2 - o.skytree) < 160) h *= .45;
+    if (o.sight && x + w > o.sight[0] && x < o.sight[1]) h = Math.min(h, o.sight[2] * (.7 + .3 * r()));
     const body = pick(o.body);
     rect(x, 0, w, h, body);
     let top = h;
@@ -250,7 +261,7 @@ function paintSkyline(o) {
   return cv;
 }
 
-function skylineLayer(o, uTime, fogCol) {
+function skylineLayer(o, uTime) {
   const tex = new THREE.CanvasTexture(paintSkyline(o));
   tex.colorSpace = THREE.SRGBColorSpace; tex.wrapS = THREE.RepeatWrapping;
   if (!o.mips) { tex.generateMipmaps = false; tex.minFilter = THREE.LinearFilter; }
@@ -258,20 +269,27 @@ function skylineLayer(o, uTime, fogCol) {
   const m = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.ShaderMaterial({
     uniforms: {
       uMap: { value: tex }, uTile: { value: new THREE.Vector2(TW, TH) }, uTime, uBase: { value: BASE }, uSeed: { value: o.seed },
-      uNeon: { value: o.neon }, uFog: { value: o.fog }, uValley: { value: o.valley }, uFogH: { value: o.fogH }, uFogCol: { value: fogCol },
-      uLamp: { value: lin('#ffb870').multiplyScalar(.9) }, uLights: { value: 1 - (o.lights || .07) }, uCell: { value: new THREE.Vector2(30 / o.rho, 20 / o.rho) }, uTrain: { value: o.viaduct ? o.viaduct + 2.5 : -1 }, uStripe: { value: neon(TN.green1, .7) },
+      uNeon: { value: o.neon }, uFog: { value: o.fog }, uValley: { value: o.valley }, uFogH: { value: o.fogH }, uFar: { value: o.far }, uAir: { value: o.air },
+      uHaze: M.haze, uStreet: M.street, uCity: M.city, uDeep: M.roadD, uFlash: MS.flash, uFlashX: MS.flashX, uBolt: { value: lin('#a9bcff') },
+      uLamp: { value: lin('#ffb870') }, uCell: { value: new THREE.Vector2(30 / o.rho, 20 / o.rho) }, uTrain: { value: o.viaduct ? o.viaduct + 2.5 : -1 }, uStripe: { value: neon(TN.green1, .7) },
     },
     vertexShader: WORLD_VS,
-    fragmentShader: `uniform sampler2D uMap; uniform vec2 uTile, uCell; uniform vec3 uFogCol, uLamp, uStripe;
-      uniform float uTime, uBase, uSeed, uNeon, uFog, uValley, uFogH, uTrain, uLights; varying vec2 vW;
+    fragmentShader: `uniform sampler2D uMap; uniform vec2 uTile, uCell; uniform vec3 uHaze, uStreet, uCity, uDeep, uLamp, uStripe, uBolt;
+      uniform float uTime, uBase, uSeed, uNeon, uFog, uValley, uFogH, uTrain, uFar, uAir, uFlash, uFlashX; varying vec2 vW; varying float vSx;
       ${GL_NOISE}
       vec3 hue(vec3 c, float a) { const vec3 k = vec3(.57735); float ca = cos(a); return max(c * ca + cross(k, c) * sin(a) + k * dot(k, c) * (1. - ca), 0.); }
+      vec3 glow(vec3 c) { return c * min(uNeon / max(dot(c, vec3(.2126, .7152, .0722)), .03), 3.6); } // equal light per hue, capped for deep reds
       void main() {
-        float hy = vW.y - uBase, e = 0.;
-        if (hy < 0.) { // below the street line: glowing valley haze with scattered lights
-          vec2 q = vec2(vW.x, hy) / uCell, id = floor(q); float r = hash(id + uSeed); // cells ~same size on screen per layer
-          float lit = step(uLights, r) * smoothstep(.08 + .12 * fract(r * 17.), .02, length(fract(q) - .5 - .3 * (vec2(fract(r * 5.), fract(r * 3.)) - .5)));
-          gl_FragColor = vec4(uFogCol * (.78 + .22 * exp(hy / 60.)) + lit * mix(uLamp, uLamp.bgr, step(.6, fract(r * 9.))) * .45 * exp(hy / (uCell.y * 35.)), 1.);
+        float hy = vW.y - uBase, e = 0., lamp = 0., u = uCell.y; // u: a storey-ish length that stays about the same size on screen for every layer
+        vec3 haze = uHaze * (1. + .35 * uFar) + uBolt * uFlash * (.01 + .42 * uFar * exp(-abs(vSx - uFlashX) * 4.5)); // a strike lights the air behind the city, so the near blocks go black against it
+        if (hy < 0.) { // below the embankment: the river, with the city lying in it
+          float dp = -hy, rip = noise(vec2(vW.x / u * .5, dp / u * 2.6 - uTime * .7)) - .5;
+          vec4 t = texture2D(uMap, vec2((vW.x + rip * (u * .25 + dp * .1)) / uTile.x, min(dp * 1.25 + rip * u * .3, uTile.y * .98) / uTile.y));
+          float m = max(t.r, max(t.g, t.b)), n = smoothstep(.5, .9, m), sh = .35 + .65 * noise(vec2(vW.x / u * .22 + 7., dp / u * 1.7 + uTime * .25));
+          vec3 c = mix(haze * .5, uDeep + haze * .1, smoothstep(0., u * 7., dp));
+          c += step(.5, t.a) * mix(t.rgb * uCity * .55, glow(t.rgb) * .8, n) * sh * exp(-dp / (u * 9.));
+          c += uStreet * (.16 * exp(-dp / (u * .3)) + .07 * exp(-dp / (u * 2.5)) * sh) * uAir;
+          gl_FragColor = vec4(c, 1.);
           return;
         }
         vec3 c;
@@ -279,7 +297,7 @@ function skylineLayer(o, uTime, fogCol) {
         if (uTrain > 0. && ty > 0. && ty < 4. && tx < 164. && car < 20.) { // elevated train, 8 cars
           float win = step(1.7, ty) * step(ty, 3.1) * step(.55, fract(car / 1.7)) * step(1., car) * step(car, 19.);
           c = vec3(.03, .035, .05) + win * vec3(.55, .48, .34) + step(.8, ty) * step(ty, 1.2) * uStripe;
-          c += step(163.2, tx) * step(1.1, ty) * step(ty, 1.8) * vec3(4., 3.6, 3.);
+          c += step(163.2, tx) * step(1.1, ty) * step(ty, 1.8) * vec3(4., 3.6, 3.); e = win;
         } else {
           vec4 t = texture2D(uMap, vec2(vW.x / uTile.x, hy / uTile.y));
           if (t.a < .5) discard;
@@ -289,16 +307,21 @@ function skylineLayer(o, uTime, fogCol) {
             c = vec3(1., .05, .03) * (.25 + 5. * step(.8, fract(uTime * .45 + hash(vec2(floor(vW.x / 4.), uSeed)))));
           } else {
             e = smoothstep(.5, .9, m);
+            float wall = 1. - smoothstep(.02, .12, m);
+            lamp = smoothstep(.10, .34, m) * (1. - e); c *= 1. + .5 * lamp;
+            c *= mix(vec3(1.), uCity, 1. - e) * (1. - .72 * uFlash * (1. - uFar) * wall);
+            c += uStreet * wall * (.10 * exp(-hy / (u * 2.2)) + .03 * exp(-hy / (u * 9.))) * uAir; // the street's light climbing the walls
             if (e > 0.) {
               float tile = floor(vW.x / uTile.x), cell = floor(vW.x / 11.);
               if (c.b > c.r * .8) c = hue(c, (hash(vec2(tile, uSeed)) - .5) * 1.6);   // per-tile variety for cool neon
               float fl = 1. - .85 * step(.93, hash(vec2(cell, floor(uTime * 8.)))) * step(.8, hash(vec2(cell, uSeed + 3.)));
-              c *= mix(1., min(uNeon / max(dot(c, vec3(.2126, .7152, .0722)), .03), 5.), e) * fl; // equal glow per hue, capped for deep reds
+              c = mix(c, glow(c), e) * fl;
             }
           }
         }
-        float f = min(uFog + uValley * (1. - smoothstep(0., uFogH, hy)), 1.);
-        gl_FragColor = vec4(mix(c, uFogCol, f * (1. - .55 * e)), 1.);
+        float mist = noise(vec2(vW.x / uFogH * .55 + uTime * .012, hy / uFogH * 1.6 + uSeed)); // banks of mist drifting between the blocks
+        float f = min(uFog + uValley * (1. - smoothstep(0., uFogH * (.6 + .9 * mist), hy)), 1.);
+        gl_FragColor = vec4(mix(c, haze, f * (1. - .5 * e - .3 * lamp)), 1.);
       }`,
   }));
   m.userData = { z: o.z, top: BASE + TH };
@@ -307,12 +330,43 @@ function skylineLayer(o, uTime, fogCol) {
 
 // ------------------------------------------------------------------ dragons
 const DN = 64, NF = 26, RING = 256, SEG = 160;           // body samples, dorsal fins, trail ring, trail points per body
-const STRANDS = [10, 10, 4, 4, 5, 5, 5, 6, 6, 6, 3];     // whiskers ×2, horns ×2, mane ×3, tail tufts ×3, jaw
+const STRANDS = [10, 10, 5, 5, 3, 3, 6, 6, 6, 6, 6, 5, 6, 6, 6]; // whiskers ×2, antlers ×2, their tines ×2, mane ×5, beard, tail tufts ×3
 const LEGN = 4;                                          // points per leg (hip, knee, ankle, claw)
-const VPD = DN * 2 + NF * 3 + STRANDS.reduce((a, n) => a + 2 * n, 0) + 4 * LEGN * 2;
+const WHISKER = [.08, .025], ANTLER = [.17, .05], TINE = [.11, .04], MANE = [.2, .03], BEARD = [.16, .03], TUFT = [.16, .04], LEG = [.34, .14]; // strand tapers
+// The head, facing +x with the brow up, in body half-widths; [slot, points] fills, back to front, then rim strokes. Slots: 0 hide,
+// 1 the mouth's dark, 2 ivory, 3 the eye, 4 pupil and nostril, 5 the crown's red patch (koi only), 6 frill. Points of the
+// jaw group swing about HINGE.
+const HINGE = [-1.5, -0.3], JAW = 100;
+const HEAD = [
+  [6, [-1.7, 0.35, -2.5, 0.78, -3.5, 1.0, -2.85, 0.5, -3.75, 0.3, -2.9, 0.08, -3.5, -0.42, -2.55, -0.3, -1.9, -0.5]],
+  [1, [-1.3, -0.12, 0.42, 0.08, 0.3, -0.3, -0.5, -0.42, -1.4, -0.5]],
+  [2 + JAW, [0.2, -0.36, 0.32, -0.36, 0.28, -0.1]], [2 + JAW, [-0.28, -0.42, -0.16, -0.42, -0.2, -0.24]],
+  [0 + JAW, [-1.5, -0.22, -0.9, -0.36, -0.2, -0.42, 0.26, -0.36, 0.38, -0.46, 0.26, -0.64, -0.3, -0.76, -1.1, -0.8, -1.9, -0.66]],
+  [2, [0.44, 0.1, 0.26, 0.06, 0.34, -0.24]], [2, [0.0, 0.02, -0.15, 0.0, -0.07, -0.18]], [2, [-0.42, -0.03, -0.54, -0.05, -0.47, -0.18]],
+  [0, [-2.9, 0.62, -2.2, 0.95, -1.55, 1.12, -1.02, 1.02, -0.74, 0.66, -0.3, 0.5, 0.04, 0.6, 0.34, 0.62, 0.54, 0.44, 0.58, 0.22, 0.46, 0.06, 0.0, 0.0, -0.6, -0.08, -1.15, -0.16, -1.45, -0.5, -2.1, -0.72, -2.9, -0.62]],
+  [5, [-2.3, 0.88, -1.62, 1.08, -1.06, 1.0, -0.8, 0.72, -1.2, 0.66, -1.7, 0.42, -2.2, 0.5]],
+  [3, [-1.16, 0.42, -1.0, 0.56, -0.8, 0.56, -0.62, 0.4, -0.82, 0.32, -1.02, 0.33]], [4, [-0.9, 0.54, -0.82, 0.54, -0.8, 0.36, -0.88, 0.35]],
+  [4, [0.24, 0.44, 0.36, 0.48, 0.42, 0.38, 0.3, 0.34]],
+];
+const HRIM = [ // [half-width, points]
+  [0.05, [-2.9, 0.62, -2.2, 0.95, -1.55, 1.12, -1.02, 1.02, -0.74, 0.66, -0.3, 0.5, 0.04, 0.6, 0.34, 0.62, 0.54, 0.44, 0.58, 0.22, 0.46, 0.06, 0.0, 0.0, -0.6, -0.08, -1.15, -0.16, -1.45, -0.5, -2.1, -0.72, -2.9, -0.62]],
+  [0.045 + JAW, [-1.5, -0.22, -0.9, -0.36, -0.2, -0.42, 0.26, -0.36, 0.38, -0.46, 0.26, -0.64, -0.3, -0.76, -1.1, -0.8, -1.9, -0.66]],
+  [0.075, [-1.5, 0.78, -1.1, 0.74, -0.7, 0.5, -0.5, 0.42]],
+  [0.035, [-1.7, 0.35, -2.5, 0.78, -3.5, 1.0, -2.85, 0.5, -3.75, 0.3, -2.9, 0.08, -3.5, -0.42, -2.55, -0.3, -1.9, -0.5]],
+];
+const HF = [], HT = [], HS = 1.22; // fill points [x, y, slot, jaw], their triangles, and the head's size next to the body
+for (const [slot, p] of HEAD) {
+  const v = [], b = HF.length; for (let i = 0; i < p.length; i += 2) { v.push(new THREE.Vector2(p[i], p[i + 1])); HF.push([p[i], p[i + 1], slot % JAW, slot >= JAW]); }
+  for (const t of THREE.ShapeUtils.triangulateShape(v, [])) HT.push(b + t[0], b + t[1], b + t[2]);
+}
+const HR = HRIM.map(([w, p]) => { // rim points [x, y, nx, ny], w, jaw
+  const n = p.length / 2, q = [];
+  for (let i = 0; i < n; i++) { const a = Math.max(i - 1, 0), b = Math.min(i + 1, n - 1), x = p[b * 2] - p[a * 2], y = p[b * 2 + 1] - p[a * 2 + 1], l = Math.hypot(x, y) || 1; q.push([p[i * 2], p[i * 2 + 1], -y / l, x / l]); }
+  return { w: w % JAW, jaw: w >= JAW, q };
+});
+const VPD = DN * 2 + NF * 3 + STRANDS.reduce((a, n) => a + 2 * n, 0) + 4 * LEGN * 2 + HF.length + HR.reduce((a, r) => a + 2 * r.q.length, 0);
 const S = Float32Array.from({ length: DN }, (_, k) => (k / (DN - 1)) ** 1.25); // arc fraction per sample (dense at the head)
-const PROF = S.map(s => Math.max(s < .09 ? .35 + .8 * Math.exp(-(((s - .035) / .025) ** 2)) : 0,
-  (.55 + .45 * smooth(.07, .25, s)) * (1 - .88 * smooth(.3, 1, s)) * smooth(.03, .07, s)));
+const PROF = S.map(s => (.55 + .45 * smooth(.07, .25, s)) * (1 - .88 * smooth(.3, 1, s))); // the neck's front end is hidden inside the head (build())
 const DRAGONS = [ // far → near (also the draw order inside the mesh)
   { c1: TN.yellow, c2: TN.orange, glow: .95, z: [-2350, -1900], L: 900, y: [.34, .5] },
   { c1: TN.purple, c2: TN.blue, glow: 1.2, z: [-1050, -850], L: 380, y: [.3, .52] },
@@ -323,7 +377,7 @@ const DRAGONS = [ // far → near (also the draw order inside the mesh)
 const LEGACY = 2, YOU = 4;
 // the rider's own dragon: a kohaku koi's colours (white, red patches) under gold rims. Dimmer than the sky dragons:
 // it's close, so its rims are thick
-export const PLAYER_DRAGON = { c1: TN.yellow, c2: TN.orange, koi: 1, glow: .9 };
+export const PLAYER_DRAGON = { c1: TN.yellow, c2: TN.orange, koi: 1, glow: .95 };
 const CX = new Float32Array(DN), CY = new Float32Array(DN), PX = new Float32Array(DN), PY = new Float32Array(DN);
 const FX = new Float32Array(DN), FY = new Float32Array(DN), NX = new Float32Array(DN), NY = new Float32Array(DN);
 const SX = new Float32Array(12), SY = new Float32Array(12);
@@ -341,8 +395,10 @@ export function dragonMesh(specs) {
   for (let d = 0; d < n; d++) {
     strip(DN, 0, d, S);
     for (let f = 0; f < NF; f++) idx.push(vert(0, 0, 1, d), vert(1, 0, 1, d), vert(.5, 1, 1, d));
-    STRANDS.forEach((m, i) => strip(m, i === 10 ? 3 : 2, d));
     for (let l = 0; l < 4; l++) strip(LEGN, 3, d);
+    STRANDS.forEach(m => strip(m, 2, d));
+    const h0 = v; for (const [, y, slot] of HF) vert(slot, y, 4, d); for (const i of HT) idx.push(h0 + i);
+    for (const r of HR) strip(r.q.length, 5, d);
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(v * 3), 3).setUsage(THREE.DynamicDrawUsage));
@@ -359,23 +415,33 @@ export function dragonMesh(specs) {
         return mix(mix(h21(i), h21(i + vec2(1., 0.)), f.x), mix(h21(i + vec2(0., 1.)), h21(i + vec2(1., 1.)), f.x), f.y); }
       void main() {
         int i = int(vP.w + .5); vec3 c1 = uC1[i], c2 = uC2[i]; float g = uGlow[i], u = vP.x, v = vP.y, av = abs(v), a;
-        vec3 add;
-        if (vP.z < .5) { // body: glowing rims, scales, energy pulses running to the tail, a hot eye
-          float rim = smoothstep(.55, .95, av), head = 1. - smoothstep(.02, .09, u);
-          vec2 q = vec2(u * 34., v * 1.6 + .5); q.x += .5 * floor(q.y);
-          float sc = smoothstep(.12, 0., abs(length(vec2(fract(q.x) - .5, fract(q.y))) - .55)) * (1. - smoothstep(.15, .4, fwidth(q.x)));
-          float pulse = pow(.5 + .5 * sin(u * 42. - uT * 5.), 10.);
-          float eye = smoothstep(.3, .12, length(vec2((u - .022) * 38., v - .36)));
-          add = mix(c1, c2, smoothstep(.2, 1., u)) * g * (rim * (1. + .25 * head) + sc * .3 + pulse * .4 + .05) + vec3(1., .95, .8) * eye * 1.8 * g;
-          a = .72 * (1. - rim);
-          if (uKoi[i] > .5) { // kohaku: the koi it was, a white body with red patches, under the gold rims
-            vec3 skin = mix(vec3(.82, .84, .9), vec3(.62, .09, .07), smoothstep(.5, .56, vn(vec2(u * 16., v * 1.2 + 3.1 * float(i))))) * (.8 + .2 * (1. - av));
-            a = .96 * (1. - rim);
-            add = skin * a * (1. - .3 * sc) + mix(c1, c2, smoothstep(.2, 1., u)) * g * (rim * (1. + .25 * head) + pulse * .25) + vec3(1., .95, .8) * eye * 1.8 * g;
-          }
-        } else if (vP.z < 1.5) { add = c2 * g * (.12 + 1.1 * v * v); a = .08; }                    // dorsal fin
-        else if (vP.z < 2.5) { add = mix(c2, c1, u) * g * 1.3 * (1. - .7 * u) * (1. - smoothstep(.4, 1., av)); a = 0.; } // whiskers, horns, mane, tuft
-        else { add = c1 * g * (.22 + .9 * smoothstep(.7, 1., u) + .5 * smoothstep(.5, 1., av)); a = .5 * (1. - smoothstep(.7, 1., av)); } // legs, jaw
+        vec3 add; float koi = step(.5, uKoi[i]), lum = g / 1.45; vec3 hot = mix(c1, c2, smoothstep(.2, 1., u)); // lum: 0.6..1, the near ones dimmer
+        vec3 dark = c1 * .055, white = vec3(.80, .81, .86), red = vec3(.60, .07, .05);
+        if (vP.z < .5) { // body: a rounded, scaled flank under a thin glowing rim, with pulses of light running to the tail
+          float nz = sqrt(max(1. - v * v, 0.)), top = .5 + .5 * v, rim = smoothstep(.78, .97, av), fr = pow(av, 5.);
+          vec2 q = vec2(u * 46., v * 2.4 + .5); q.x += .5 * floor(q.y);
+          float px = fwidth(q.x), show = 1. - smoothstep(.12, .4, px), r = length(vec2(fract(q.x) - .5, fract(q.y)));
+          float edge = smoothstep(.16, 0., abs(r - .55)) * show, plate = smoothstep(.30, .62, r) * show; // each scale: a bright lip, shade under the one before
+          float belly = smoothstep(-.34, -.46, v), rib = smoothstep(.25, .0, abs(fract(u * 70.) - .5) - .25) * (1. - smoothstep(.2, .6, fwidth(u * 70.)));
+          float pulse = pow(.5 + .5 * sin(u * 42. - uT * 5.), 10.), sheen = pow(max(nz * .55 + top * .75 - .28, 0.), 4.);
+          vec3 iri = mix(c2, c1, .5 + .5 * sin(u * 26. + v * 2.6 - uT * .8)); // the colour slides along it as it turns
+          vec3 skin = mix(dark + iri * .10 * top * (1. - .5 * plate), iri * (.07 + .05 * rib), belly);
+          vec3 kohaku = mix(white, red, smoothstep(.5, .55, vn(vec2(u * 16., v * 1.2 + 3.1 * float(i)))) * (1. - belly)) * (.30 + .62 * smoothstep(-1., .7, v)) * (1. - .34 * plate) + vec3(.10) * sheen;
+          a = mix(.88, .97, koi) * (1. - .6 * rim);
+          add = mix(skin + iri * (.24 * edge * (1. - belly) + .16 * sheen), kohaku * a + c1 * .10 * edge, koi) + hot * lum * (rim * .95 + fr * .22 + pulse * (.10 + .22 * edge));
+        } else if (vP.z < 1.5) { a = mix(.30, .55, koi); add = c2 * lum * (.10 + .75 * v * v) + red * koi * .35 * (1. - v); }  // dorsal fin
+        else if (vP.z < 2.5) { a = .25 * (1. - smoothstep(.4, 1., av)); add = mix(c2, c1, u) * lum * (1. - .55 * u) * (1. - smoothstep(.35, 1., av)); } // whiskers, antlers, mane, beard, tuft
+        else if (vP.z < 3.5) { float e = smoothstep(.55, 1., av); a = .92 * (1. - e); add = mix(mix(dark * 1.6, white * .62, koi) * (1. - e), c1 * lum * .8, max(e, smoothstep(.72, 1., u))); } // legs, claws alight
+        else if (vP.z < 4.5) { // the head
+          a = .97; float up = .42 + .58 * smoothstep(-.8, 1., v);
+          if (u < .5) add = mix(dark * (.6 + 1.9 * up), white * up, koi);
+          else if (u < 1.5) add = vec3(.09, .008, .014);
+          else if (u < 2.5) add = vec3(.86, .82, .72);
+          else if (u < 3.5) add = mix(vec3(1.5, 1.35, .9), vec3(1.45, .95, .25), koi);
+          else if (u < 4.5) add = vec3(.01, .008, .014);
+          else if (u < 5.5) { a *= koi; add = red * up * koi; }
+          else { a = .75; add = c2 * lum * .20 + red * koi * .16; }
+        } else { float e = 1. - smoothstep(.5, 1., av); a = .4 * e; add = c1 * lum * .95 * e; } // the head's rim light
         gl_FragColor = vec4(add + c1 * .012 * a, a) * uAlpha;
       }`,
   }));
@@ -443,7 +509,13 @@ export class Dragon {
 
   put(v, x, y) { const o = (this.base + v) * 3; this.pos[o] = this.ax + x; this.pos[o + 1] = this.ay + y; this.pos[o + 2] = this.z; }
 
-  strand(v, m, w0, w1, minW) { // tapered ribbon through SX/SY
+  headward(m) { // SX/SY from the head's own frame (half-widths, facing +x, brow up) to the sky
+    const { ox, oy, ux, uy, nx, ny } = this;
+    for (let k = 0; k < m; k++) { const x = SX[k], y = SY[k]; SX[k] = ox + ux * x + nx * y; SY[k] = oy + uy * x + ny * y; }
+  }
+
+  strand(v, m, taper) { // tapered ribbon through SX/SY; taper: half-width at the root and the tip, in body half-widths
+    const w0 = taper[0] * this.W0, w1 = taper[1] * this.W0, minW = this.minW;
     for (let k = 0; k < m; k++) {
       const a = Math.max(k - 1, 0), b = Math.min(k + 1, m - 1);
       let tx = SX[b] - SX[a], ty = SY[b] - SY[a]; const l = Math.sqrt(tx * tx + ty * ty) || 1; tx /= l; ty /= l;
@@ -463,10 +535,11 @@ export class Dragon {
     this.build(this.age, .6 * 2 * H / env.bufH);
   }
 
-  // Body, fins, whiskers, horns, mane, tail, jaw and legs along the trail. wave scales the swimming undulation;
+  // Body, fins, legs, whiskers, antlers, mane, beard, tail and head along the trail. wave scales the swimming undulation;
   // thick is the body half-width per metre of length.
   build(t, minW, wave = 1, thick = .028) {
-    const L = this.L, W0 = thick * L, dir = this.dir;
+    this.W0 = thick * this.L; this.minW = minW;
+    const L = this.L, W0 = this.W0, dir = this.dir, nk = 1.9 * HS * thick; // nk: where the neck comes out of the head
     for (let k = 0; k < DN; k++) { this.sample(S[k] * L); CX[k] = this.sx; CY[k] = this.sy; }
     for (let k = 0; k < DN; k++) { // travelling-wave undulation across the trail
       const a = Math.max(k - 1, 0), b = Math.min(k + 1, DN - 1), s = S[k];
@@ -479,7 +552,7 @@ export class Dragon {
       const a = Math.max(k - 1, 0), b = Math.min(k + 1, DN - 1);
       let fx = PX[a] - PX[b], fy = PY[a] - PY[b]; const l = Math.sqrt(fx * fx + fy * fy) || 1; fx /= l; fy /= l;
       FX[k] = fx; FY[k] = fy; NX[k] = -dir * fy; NY[k] = dir * fx;
-      const hw = Math.max(PROF[k] * W0, minW);
+      const hw = Math.max(PROF[k] * W0 * smooth(nk * .7, nk * 1.15, S[k]), k > 6 ? minW : 0);
       this.put(v++, PX[k] + NX[k] * hw, PY[k] + NY[k] * hw); this.put(v++, PX[k] - NX[k] * hw, PY[k] - NY[k] * hw);
     }
     for (let f = 0; f < NF; f++) { // dorsal fins, rippling
@@ -488,27 +561,38 @@ export class Dragon {
       this.put(v++, PX[k + 1] + NX[k + 1] * hw * .85, PY[k + 1] + NY[k + 1] * hw * .85);
       this.put(v++, PX[k] + NX[k] * (hw + h) - FX[k] * h * .9, PY[k] + NY[k] * (hw + h) - FY[k] * h * .9);
     }
-    const fx0 = FX[0], fy0 = FY[0], nx0 = NX[0], ny0 = NY[0];
+    v = this.legs(v, t);
+    // the head's frame: along the first stretch of neck, so it leads the body's waves without shaking with them
+    let kn = 2; while (kn < 14 && S[kn] < nk) kn++;
+    let fx = PX[0] - PX[kn], fy = PY[0] - PY[kn]; const fl = Math.sqrt(fx * fx + fy * fy) || 1; fx /= fl; fy /= fl;
+    const w = HS * W0; this.ox = PX[0]; this.oy = PY[0]; this.ux = fx * w; this.uy = fy * w; this.nx = -dir * fy * w; this.ny = dir * fx * w;
     for (let side = 1; side > -2; side -= 2) { // whiskers from the snout, flowing back in waves
       for (let j = 0; j < 10; j++) {
-        const back = j * .02 * L, out = side * (PROF[0] * W0 * .45 + back * .2) + .045 * L * (j / 9) * Math.sin(3.2 * t - .55 * j + side);
-        SX[j] = PX[0] - fx0 * back + nx0 * out; SY[j] = PY[0] - fy0 * back + ny0 * out;
+        const back = j * .34, out = .3 + side * .12 + side * back * .16 + .75 * (j / 9) * Math.sin(3.2 * t - .55 * j + side);
+        SX[j] = .5 - back; SY[j] = out;
       }
-      v = this.strand(v, 10, .09 * W0, .03 * W0, minW);
+      this.headward(10); v = this.strand(v, 10, WHISKER);
     }
-    for (let hn = 0; hn < 2; hn++) { // antler-like horns
-      const k = 3 + hn, s = (1 - .15 * hn) * W0 * 1.25, bx = PX[k] + NX[k] * PROF[k] * W0 * .7, by = PY[k] + NY[k] * PROF[k] * W0 * .7;
-      for (let j = 0; j < 4; j++) { const b = .95 * j * s, u = (.85 * j - .12 * j * j) * s; SX[j] = bx - FX[k] * b + NX[k] * u; SY[j] = by - FY[k] * b + NY[k] * u; }
-      v = this.strand(v, 4, .22 * W0, .05 * W0, minW);
+    for (let hn = 0; hn < 2; hn++) { // antlers, swept back
+      const k = 1 - .16 * hn; for (let j = 0; j < 5; j++) { SX[j] = -1.62 - .2 * hn - j * .46 * k; SY[j] = 1.0 + (.52 * j - .055 * j * j) * k; }
+      this.headward(5); v = this.strand(v, 5, ANTLER);
     }
-    for (let mn = 0; mn < 3; mn++) { // mane
-      const k = 5 + 2 * mn, bx = PX[k] + NX[k] * PROF[k] * W0 * .8, by = PY[k] + NY[k] * PROF[k] * W0 * .8;
-      for (let j = 0; j < 5; j++) {
-        const b = j * W0 * .9, u = j * W0 * .3 + Math.sin(4 * t - .8 * j + k) * W0 * .18 * j;
-        SX[j] = bx - FX[k] * b + NX[k] * u; SY[j] = by - FY[k] * b + NY[k] * u;
+    for (let hn = 0; hn < 2; hn++) { // and a tine on each
+      const k = 1 - .16 * hn; for (let j = 0; j < 3; j++) { SX[j] = -2.45 - .2 * hn - j * .1; SY[j] = 1.0 + (.82 + j * .36) * k; }
+      this.headward(3); v = this.strand(v, 3, TINE);
+    }
+    for (let mn = 0; mn < 5; mn++) { // mane, streaming off the nape
+      const y0 = .95 - .32 * mn, x0 = -2.2 - .12 * Math.sin(mn * 1.7);
+      for (let j = 0; j < 6; j++) {
+        const b = j * (.62 + .1 * Math.sin(mn * 2.6)), o = y0 + j * (.24 - .13 * mn) + Math.sin(4 * t - .8 * j + mn * 1.3) * .11 * j;
+        SX[j] = x0 - b; SY[j] = o;
       }
-      v = this.strand(v, 5, .18 * W0, .04 * W0, minW);
+      this.headward(6); v = this.strand(v, 6, MANE);
     }
+    const open = .05 + .07 * Math.sin(1.7 * t) - .32 * (this.roar || 0), cj = Math.cos(open), sj = Math.sin(open);
+    const X0 = HINGE[0], Y0 = HINGE[1], cx = X0 + (-.35 - X0) * cj - (-.76 - Y0) * sj, cy = Y0 + (-.35 - X0) * sj + (-.76 - Y0) * cj; // c: the chin
+    for (let j = 0; j < 5; j++) { SX[j] = cx - j * .42; SY[j] = cy - .14 * j + Math.sin(3.6 * t - .9 * j) * .07 * j; } // beard
+    this.headward(5); v = this.strand(v, 5, BEARD);
     const kt = DN - 1;
     for (let tf = -1; tf < 2; tf++) { // flame-like tail tuft
       const ca = Math.cos(.6 * tf), sa = Math.sin(.6 * tf);
@@ -516,22 +600,35 @@ export class Dragon {
         const b = j * .011 * L, wv = Math.sin(4.5 * t - .7 * j + 1.3 * tf) * .004 * L * j;
         SX[j] = PX[kt] + (-FX[kt] * ca + NX[kt] * sa) * b + NX[kt] * wv; SY[j] = PY[kt] + (-FY[kt] * ca + NY[kt] * sa) * b + NY[kt] * wv;
       }
-      v = this.strand(v, 6, .16 * W0, .04 * W0, minW);
+      v = this.strand(v, 6, TUFT);
     }
-    { // lower jaw, slightly open
-      const k = 3, bx = PX[k] - NX[k] * PROF[k] * W0 * .75, by = PY[k] - NY[k] * PROF[k] * W0 * .75, op = .3 + .1 * Math.sin(1.7 * t);
-      for (let j = 0; j < 3; j++) { SX[j] = bx + FX[k] * j * W0 * .55 - NX[k] * j * W0 * op; SY[j] = by + FY[k] * j * W0 * .55 - NY[k] * j * W0 * op; }
-      v = this.strand(v, 3, .3 * W0, .08 * W0, minW);
+    const { ox, oy, ux, uy, nx, ny } = this;
+    for (let i = 0; i < HF.length; i++) {
+      const p = HF[i], dx = p[0] - X0, dy = p[1] - Y0, x = p[3] ? X0 + dx * cj - dy * sj : p[0], y = p[3] ? Y0 + dx * sj + dy * cj : p[1];
+      this.put(v++, ox + ux * x + nx * y, oy + uy * x + ny * y);
     }
-    for (let lg = 0; lg < 4; lg++) { // legs paddling through the air; the far-side pair trails in phase
+    for (let q = 0; q < HR.length; q++) {
+      const r = HR[q], pts = r.q, jaw = r.jaw, e = Math.max(r.w, .8 * minW / w);
+      for (let i = 0; i < pts.length; i++) {
+        const p = pts[i], dx = p[0] - X0, dy = p[1] - Y0, x = jaw ? X0 + dx * cj - dy * sj : p[0], y = jaw ? Y0 + dx * sj + dy * cj : p[1];
+        const px = ox + ux * x + nx * y, py = oy + uy * x + ny * y, qx = (ux * p[2] + nx * p[3]) * e, qy = (uy * p[2] + ny * p[3]) * e;
+        this.put(v++, px + qx, py + qy); this.put(v++, px - qx, py - qy);
+      }
+    }
+  }
+
+  legs(v, t) { // four of them, paddling through the air; the far-side pair trails in phase
+    const W0 = this.W0;
+    for (let lg = 0; lg < 4; lg++) {
       const k = lg < 2 ? 17 : 37, ph = 2.2 * t + (lg & 1) * 2.4 + (lg < 2 ? 0 : 1.6), hw = PROF[k] * W0;
       const fx = FX[k], fy = FY[k], nx = NX[k], ny = NY[k], a1 = .55 + .45 * Math.sin(ph), a2 = .35 + .45 * Math.sin(ph + 1.2);
       SX[0] = PX[k] - nx * hw * .6; SY[0] = PY[k] - ny * hw * .6;
       SX[1] = SX[0] + (-nx * Math.cos(a1) - fx * Math.sin(a1)) * 1.3 * W0; SY[1] = SY[0] + (-ny * Math.cos(a1) - fy * Math.sin(a1)) * 1.3 * W0;
       SX[2] = SX[1] + (-nx * Math.cos(a2) + fx * Math.sin(a2)) * 1.1 * W0; SY[2] = SY[1] + (-ny * Math.cos(a2) + fy * Math.sin(a2)) * 1.1 * W0;
       SX[3] = SX[2] + (fx * .7 - nx * .15) * W0; SY[3] = SY[2] + (fy * .7 - ny * .15) * W0;
-      v = this.strand(v, 4, .34 * W0, .14 * W0, minW);
+      v = this.strand(v, 4, LEG);
     }
+    return v;
   }
 }
 
@@ -539,7 +636,6 @@ export class Dragon {
 export function createBackdrop(scene, camera, hooks = {}) {
   const phone = matchMedia('(pointer: coarse)').matches;
   const uTime = { value: 0 };
-  const fogCol = lin('#252a4a');
   const add = (m, order, z = 0) => { m.renderOrder = order; m.frustumCulled = false; m.matrixAutoUpdate = false; m.position.z = z; m.updateMatrix(); scene.add(m); return m; };
 
   // sky, stars, moon: full-screen quad at the far plane, drawn after the opaque layers so covered pixels are skipped
@@ -547,16 +643,15 @@ export function createBackdrop(scene, camera, hooks = {}) {
     depthWrite: false,
     uniforms: {
       uTime, uCam: { value: new THREE.Vector2() }, uAsp: { value: 1 }, uHz: { value: .5 }, uMoonP: { value: new THREE.Vector2(.8, .8) }, uMoonR: { value: .06 },
-      uTop: { value: lin(TN.bg_dark1) }, uMid: { value: lin('#171a2c') }, uHor: { value: lin('#2a2f55') }, uGlow: { value: lin('#3a2c66').multiplyScalar(.8) },
-      uMoon: { value: neon(TN.fg, 1.1) }, uFlash: { value: 0 }, uStorm: { value: 0 }, uBolt: { value: lin('#9fb4ff') },
+      uTop: M.top, uMid: M.mid, uHor: M.hor, uGlow: M.glow, uMoon: M.moon, uFlash: MS.flash, uFlashX: MS.flashX, uStorm: MS.storm, uBolt: { value: lin('#9fb4ff') },
     },
     vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 1., 1.); }',
-    fragmentShader: `uniform vec3 uTop, uMid, uHor, uGlow, uMoon, uBolt; uniform vec2 uCam, uMoonP; uniform float uTime, uAsp, uHz, uMoonR, uFlash, uStorm; varying vec2 vUv;
+    fragmentShader: `uniform vec3 uTop, uMid, uHor, uGlow, uMoon, uBolt; uniform vec2 uCam, uMoonP; uniform float uTime, uAsp, uHz, uMoonR, uFlash, uFlashX, uStorm; varying vec2 vUv;
       ${GL_NOISE}
       void main() {
         float e = vUv.y - uHz; // screen heights above the city horizon
-        vec3 c = mix(mix(uHor, uMid, smoothstep(-.02, .32, e)), uTop, smoothstep(.28, .9, e));
-        c += uGlow * exp(-max(e, 0.) * 6.);
+        vec3 c = mix(mix(uHor * .62, uMid, smoothstep(-.04, .30, e)), uTop, smoothstep(.22, .78, e));
+        c += uGlow * (.30 * exp(-max(e, 0.) * 13.) + .13 * exp(-max(e, 0.) * 4.)); // the city's light on the low sky
         vec2 sp = vec2(vUv.x * uAsp, vUv.y) + uCam * vec2(1e-5, 5e-6);
         for (int k = 0; k < 2; k++) {
           float sc = k == 0 ? 70. : 190., th = k == 0 ? .955 : .9;
@@ -566,15 +661,17 @@ export function createBackdrop(scene, camera, hooks = {}) {
             float s = (r - th) / (1. - th), tw = .6 + .4 * sin(uTime * (1.2 + 3. * s) + r * 90.);
             vec2 o = (vec2(hash(id + 3.1), hash(id + 7.7)) - .5) * .6;
             vec3 col = mix(vec3(.75, .82, 1.), mix(vec3(.55, .9, 1.), vec3(1., .82, .65), step(.5, fract(r * 31.))), step(.75, s) * .6);
-            c += col * smoothstep(k == 0 ? .14 : .1, 0., length(f - o)) * tw * (k == 0 ? .35 + 1.4 * s * s : .3) * smoothstep(.02, .3, e);
+            c += col * smoothstep(k == 0 ? .14 : .1, 0., length(f - o)) * tw * (k == 0 ? .3 + 1.2 * s * s : .26) * smoothstep(.08, .4, e) * (1. - .85 * uStorm);
           }
         }
         vec2 m = (vUv - uMoonP) * vec2(uAsp, 1.) / uMoonR; float md = length(m), disc = smoothstep(1., .96, md);
         float mar = noise(m * 1.7 + 4.) * .6 + noise(m * 4.3 + 1.) * .3 + noise(m * 11. + 7.) * .1;
-        vec3 moon = uMoon * (1. - .45 * uStorm); // storm cloud drifting over it
-        c = mix(c, moon * (1.1 - .4 * smoothstep(.42, .68, mar)) * (1. - .16 * md * md), disc);
-        c += moon * (1. - disc) * (.2 * exp(-(md - 1.) * 1.4) + .045 * exp(-(md - 1.) * .22));
-        c += uBolt * uFlash * (.12 + .3 * smoothstep(-.1, .5, e));
+        float veil = uStorm * (.35 + .5 * noise(vec2(m.x * .7 - uTime * .12, m.y * 2.2))); // storm cloud drifting over it
+        vec3 moon = uMoon * (1. - veil); // kept under the bloom threshold: the seas and the hare stay visible
+        c = mix(c, moon * (1.24 - .46 * smoothstep(.42, .68, mar)) * (1. - .22 * md * md), disc);
+        c += moon * (1. - disc) * (.17 * exp(-(md - 1.) * 2.2) + .055 * exp(-(md - 1.) * .34));
+        float dx = (vUv.x - uFlashX) * uAsp;
+        c += uBolt * uFlash * (.02 + .70 * exp(-abs(dx) * 3.2) * smoothstep(.75, -.05, e) + .02 * smoothstep(-.1, .5, e)); // sheet light, strongest behind the bolt
         gl_FragColor = vec4(c + (hash(gl_FragCoord.xy) - .5) * .0015, 1.);
       }`,
   })), 10);
@@ -585,10 +682,11 @@ export function createBackdrop(scene, camera, hooks = {}) {
     float top(float x, out float d) {
       d = x - (uFX + uFP * floor((x - uFX) / uFP + .5));
       float u = abs(d) / uFW;
-      return max(ridge(x), u < 1. ? uFH * min(pow(1. - u, 1.7), .94) : 0.); }`;
+      float rim = .912 + .010 * sin(d * .045) + .014 * sin(d * .021 + 1.) - .02 * exp(-d * d / 676.); // the crater's broken lip
+      return max(ridge(x), u < 1. ? uFH * min(pow(1. - u, 1.7), rim) : 0.); }`;
   const mtnU = { uBase: { value: BASE }, uFP: { value: 16000 }, uFX: { value: -1300 }, uFH: { value: 1300 }, uFW: { value: 3400 } };
-  const mtn = add(new THREE.Mesh(new THREE.PlaneGeometry(20000, 1, 640, 1), new THREE.ShaderMaterial({
-    uniforms: { ...mtnU, uRock: { value: lin('#1f2440') }, uSnow: { value: lin('#8d99c8') }, uFogCol: { value: fogCol } },
+  const mtn = add(new THREE.Mesh(new THREE.PlaneGeometry(20000, 1, 900, 1), new THREE.ShaderMaterial({
+    uniforms: { ...mtnU, uRock: { value: lin('#1d2038') }, uSnow: { value: lin('#aab4dc') }, uKey: M.key, uGlow: M.glow, uHaze: M.haze, uFlash: MS.flash, uBolt: { value: lin('#8fa4e8') } },
     vertexShader: `uniform float uBase, uFP, uFX, uFH, uFW; varying vec2 vW; varying float vTop, vF, vSlope;
       ${RIDGE}
       void main() {
@@ -596,31 +694,33 @@ export function createBackdrop(scene, camera, hooks = {}) {
         vTop = top(w.x, vF); vSlope = (top(w.x + 20., d0) - top(w.x - 20., d1)) / 40.;
         w.y = position.y > 0. ? uBase + vTop : uBase - 3000.;
         vW = w.xy; gl_Position = projectionMatrix * viewMatrix * w; }`,
-    fragmentShader: `uniform vec3 uRock, uSnow, uFogCol; uniform float uBase, uFH, uFW; varying vec2 vW; varying float vTop, vF, vSlope;
+    fragmentShader: `uniform vec3 uRock, uSnow, uKey, uGlow, uHaze, uBolt; uniform float uBase, uFH, uFW, uFlash; varying vec2 vW; varying float vTop, vF, vSlope;
       ${GL_NOISE}
       void main() {
         float hy = vW.y - uBase, u = abs(vF) / uFW, fuji = u < 1. ? uFH * min(pow(1. - u, 1.7), .94) : 0.;
         float lit = smoothstep(.45, -.6, vSlope), snow;
         if (fuji >= vTop - 1.) {
-          lit = smoothstep(-.5, .6, vF / uFW); // moon from the right: soft gradient, no seam at the summit
+          float gully = noise(vec2(vF * .0062 + hy * .0011, 2.)) * .6 + noise(vec2(vF * .017 - hy * .002, 5.)) * .4; // ridges fanning down from the summit
+          lit = clamp(smoothstep(-.34, .42, vF / uFW) + (gully - .5) * .85, 0., 1.); // moon from the right
           float streak = .7 * noise(vec2(vF * .012, hy * .0012)) + .3 * noise(vec2(vF * .03, hy * .003)); // snow-filled gullies
           snow = smoothstep(-.08, .25, (hy - uFH * (.62 + .04 * sin(vF * .0023))) / (uFH * .27) + (streak - .45) * 1.1);
         } else {
           float line = vTop - 40. - 60. * noise(vec2(vW.x * .004, 3.));
           snow = step(330., vTop) * smoothstep(line - 5., line + 5., hy);
         }
-        vec3 c = mix(uRock * (.8 + .4 * lit), uSnow * (.6 + .45 * lit) * (.82 + .18 * hy / uFH), snow);
-        gl_FragColor = vec4(mix(c, uFogCol, .32 + .5 * (1. - smoothstep(0., 560., hy))), 1.);
+        vec3 c = mix(uRock * (.7 + .6 * lit), uSnow * uKey * (.24 + .72 * lit) * (.8 + .2 * hy / uFH), snow);
+        c += uGlow * .10 * snow * (1. - lit); // the city's light on the shaded snow
+        gl_FragColor = vec4(mix(c, uHaze * 1.15, .2 + .66 * (1. - smoothstep(40., 760., hy))) + uBolt * uFlash * .05 * (1. - lit), 1.);
       }`,
   })), 6, -6000);
 
   // cloud belts: a low one wrapping Fuji's flanks, lit from below by the city, and high wisps near the moon
   const clouds = add(new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.ShaderMaterial({
     ...PREMUL,
-    uniforms: { uTime, uBase: { value: BASE }, uDark: { value: lin('#2a2e4c') }, uGlow: { value: lin('#7a5aa8') }, uMoonC: { value: lin('#c0caf5') }, uMoonP: { value: new THREE.Vector2(.6, .6) }, uAsp: { value: 1 },
-      uFlash: { value: 0 }, uStorm: { value: 0 }, uBolt: { value: lin('#b8c6ff') } },
+    uniforms: { uTime, uBase: { value: BASE }, uDark: M.cloudD, uGlow: M.cloudG, uMoonC: M.moon, uMoonP: { value: new THREE.Vector2(.6, .6) }, uAsp: { value: 1 },
+      uFlash: MS.flash, uFlashX: MS.flashX, uStorm: MS.storm, uBolt: { value: lin('#b8c6ff') } },
     vertexShader: 'varying vec2 vW, vN; void main() { vec4 w = modelMatrix * vec4(position, 1.); vW = w.xy; gl_Position = projectionMatrix * viewMatrix * w; vN = gl_Position.xy / gl_Position.w; }',
-    fragmentShader: `uniform float uTime, uBase, uAsp, uFlash, uStorm; uniform vec3 uDark, uGlow, uMoonC, uBolt; uniform vec2 uMoonP; varying vec2 vW, vN;
+    fragmentShader: `uniform float uTime, uBase, uAsp, uFlash, uFlashX, uStorm; uniform vec3 uDark, uGlow, uMoonC, uBolt; uniform vec2 uMoonP; varying vec2 vW, vN;
       ${GL_NOISE}
       void main() {
         float y = vW.y - uBase;
@@ -633,12 +733,12 @@ export function createBackdrop(scene, camera, hooks = {}) {
         if (d < .005) discard;
         float moon = exp(-2.2 * length((vN - uMoonP) * vec2(uAsp, 1.)));
         vec3 c = mix(uDark, uGlow, (1. - smoothstep(150., 1000., y)) * (1. - .5 * n)) + uMoonC * moon * .5 * (1. - n) * (1. - .5 * uStorm);
-        c += uBolt * uFlash * (.6 + .8 * (1. - n)); // lit from inside by the strike
+        c += uBolt * uFlash * (.05 + 1.2 * (1. - n) * exp(-abs(vN.x * .5 + .5 - uFlashX) * uAsp * 1.8)); // lit from inside by the strike
         gl_FragColor = vec4(c * d * .75, d * (.6 + .25 * uStorm));
       }`,
   })), 0, -4200);
 
-  const layers = LAYERS.map((o, i) => add(skylineLayer(o, uTime, fogCol), 2 + i, o.z));
+  const layers = LAYERS.map((o, i) => add(skylineLayer(o, uTime), 2 + i, o.z));
 
   // dragons
   const dmesh = add(dragonMesh(DRAGONS), 0);
@@ -687,7 +787,7 @@ export function createBackdrop(scene, camera, hooks = {}) {
   sg.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3)).setIndex([0, 1, 2, 0, 2, 3]);
   sg.setAttribute('aF', new THREE.InstancedBufferAttribute(sa, 4)); sg.instanceCount = SN;
   const snowU = { uTime, uCam: { value: new THREE.Vector2() }, uVel: { value: new THREE.Vector2() }, uAsp: { value: 1 }, uK: { value: .73 }, uBufH: { value: 1000 },
-    uPetal: { value: .45 }, uRain: { value: 0 }, uPink: { value: lin('#f4a9c9') }, uDrop: { value: lin('#a9c4ff') } };
+    uPetal: { value: .45 }, uRain: { value: 0 }, uPink: M.tree, uDrop: M.key };
   add(new THREE.Mesh(sg, new THREE.ShaderMaterial({
     transparent: true, depthWrite: false, uniforms: snowU,
     vertexShader: `attribute vec4 aF; uniform float uTime, uAsp, uK, uBufH, uPetal, uRain; uniform vec2 uCam, uVel; varying vec2 vQ; varying float vA, vK, vR;
@@ -703,7 +803,7 @@ export function createBackdrop(scene, camera, hooks = {}) {
         float sl = rain > .5 ? min(length(rel) * .02, d * uK * .25) : min(length(rel) / 60. * smoothstep(4., 14., length(rel)), d * uK * .18);
         float spin = uTime * (1. + 2. * r) + r * 40.;
         vec2 dir = rain > .5 || sl > 1e-4 ? normalize(rel + 1e-5) : vec2(cos(spin), sin(spin));
-        float across = rain > .5 ? rad : max(rad * .62 * (.25 + .75 * abs(sin(uTime * (1.3 + r) + r * 9.))), px); // petals flip edge-on as they tumble
+        float across = rain > .5 ? rad : max(rad * .62 * (.25 + .75 * abs(sin(uTime * (1.3 + r) + r * 9.))) / (1. + sl * 2.5), px * .8); // petals flip edge-on as they tumble, and thin into streaks at speed
         vec2 p = c - dir * sl * .5 + dir * position.x * (rad + sl * .5) + vec2(-dir.y, dir.x) * position.y * across;
         vQ = position.xy; vK = sl * .5 / rad; vR = rain;
         vA = smoothstep(7., 14., d) * (rain > .5 ? .3 * (1. - .5 * d / 150.) : .85 * pow(rad / (rad + sl * .5), 1.3));
@@ -720,12 +820,12 @@ export function createBackdrop(scene, camera, hooks = {}) {
 
   // lightning: a jagged bolt (main channel + two forks) from the cloud base into the city, flickering out while
   // the sky and clouds flash. Storms schedule strikes; strike() can also place one (the reveal).
-  const BP = 34, bolt = { t: -99, k: 0 }, bpos = new Float32Array(BP * 2 * 3), bside = new Float32Array(BP * 2), bidx = [], br = rng(7);
+  const BP = 34, bolt = { t: -99, k: 0, x: 0, z: -1000 }, bpos = new Float32Array(BP * 2 * 3), bside = new Float32Array(BP * 2), bidx = [], br = rng(7);
   for (const [a, b] of [[0, 20], [20, 27], [27, 34]]) for (let i = a; i < b - 1; i++) bidx.push(i * 2, i * 2 + 2, i * 2 + 1, i * 2 + 1, i * 2 + 2, i * 2 + 3);
   for (let i = 0; i < BP * 2; i++) bside[i] = i % 2 ? 1 : -1;
   const bgeo = new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(bpos, 3).setUsage(THREE.DynamicDrawUsage))
     .setAttribute('side', new THREE.BufferAttribute(bside, 1)).setIndex(bidx);
-  const boltU = { uA: { value: 0 }, uCol: { value: neon('#c8d4ff', 2.6) } };
+  const boltU = { uA: { value: 0 }, uCol: { value: neon('#c8d4ff', 4) } };
   const boltMesh = add(new THREE.Mesh(bgeo, new THREE.ShaderMaterial({
     ...PREMUL, side: THREE.DoubleSide, uniforms: boltU,
     vertexShader: 'attribute float side; varying float vS; void main() { vS = side; gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.); }',
@@ -748,7 +848,7 @@ export function createBackdrop(scene, camera, hooks = {}) {
     }
   };
   function strike(x, y0, y1, z, k = 1) { // k > 1.5: right on top of you (no thunder delay)
-    const w = Math.max(.6, (camera.position.z - z) * .0017), L = y0 - y1;
+    const w = Math.max(.6, (camera.position.z - z) * .0028), L = y0 - y1;
     jag(0, 20, x, y0, x + (br() - .5) * L * .25, y1, z, w, L * .09);
     const f1 = [BX[6], BY[6]], f2 = [BX[11], BY[11]];
     for (const [a, b, [fx, fy]] of [[20, 27, f1], [27, 34, f2]]) {
@@ -756,7 +856,7 @@ export function createBackdrop(scene, camera, hooks = {}) {
       jag(a, b, fx, fy, fx + sd * len * .6, fy - len, z, w * .6, len * .15);
     }
     bgeo.attributes.position.needsUpdate = true;
-    bolt.t = env.time; bolt.k = k;
+    bolt.t = env.time; bolt.k = k; bolt.x = x; bolt.z = z;
     hooks.bolt?.(k > 1.5 ? .05 : .5 + br() * 1.2, k);
   }
 
@@ -771,8 +871,9 @@ export function createBackdrop(scene, camera, hooks = {}) {
     // playthroughs, petals / rain / storm: the weather
     setLook(l) {
       Object.assign(look, l);
-      snowU.uPetal.value = look.petals; snowU.uRain.value = look.rain;
-      sky.material.uniforms.uStorm.value = clouds.material.uniforms.uStorm.value = look.storm;
+      // after the leap the storm is still there (it's his), but it parts: thin gilded rain, and the blossom back on the wind
+      snowU.uPetal.value = look.won ? .5 : look.petals; snowU.uRain.value = look.rain * (look.won ? .3 : 1);
+      setMood(look, l.slow);
       if (look.won) dragons[YOU].off();
     },
     away(on) { // the rider's colours are out front, in the gameplay plane: the one in the sky is that same dragon
@@ -785,7 +886,7 @@ export function createBackdrop(scene, camera, hooks = {}) {
     },
     update(dt) {
       dt = Math.min(Math.max(dt || 0, 0), .1);
-      const t = (env.time += dt);
+      const t = (env.time += dt); easeMood(dt);
       const c = camera.position, th = Math.tan(camera.fov * Math.PI / 360), asp = camera.aspect, D = c.z;
       const cut = first || Math.abs(c.x - env.cx) + Math.abs(c.y - env.cy) > 400;
       if (cut) { env.fx = c.x; env.fy = c.y; env.vx = env.vy = 0; }
@@ -802,8 +903,8 @@ export function createBackdrop(scene, camera, hooks = {}) {
       const su = sky.material.uniforms;
       su.uCam.value.set(c.x, c.y); su.uAsp.value = asp;
       su.uHz.value = .5 + .5 * (BASE + 60 - c.y) / ((D + 4000) * th);
-      su.uMoonR.value = .06 * Math.min(1, .45 + asp * .4);
-      su.uMoonP.value.set(asp < 1 ? .72 : .82, asp < 1 ? .87 : .84);
+      su.uMoonR.value = .082 * Math.min(1, .45 + asp * .4);
+      su.uMoonP.value.set(asp < 1 ? .76 : .81, asp < 1 ? .775 : .81); // portrait: under the speed and height read-outs
       clouds.material.uniforms.uMoonP.value.set(su.uMoonP.value.x * 2 - 1, su.uMoonP.value.y * 2 - 1);
       clouds.material.uniforms.uAsp.value = asp;
 
@@ -812,7 +913,7 @@ export function createBackdrop(scene, camera, hooks = {}) {
         l.scale.set(2.4 * hz * asp, l.userData.top - BASE + 4000, 1);
         l.position.set(c.x, (l.userData.top + BASE - 4000) / 2, l.userData.z); l.updateMatrix();
       }
-      mtn.position.x = Math.round(c.x / 31.25) * 31.25; mtn.updateMatrix();
+      mtn.position.x = Math.round(c.x / (20000 / 900)) * (20000 / 900); mtn.updateMatrix();
       clouds.scale.set(2.4 * (D + 4200) * th * asp, 1700, 1); clouds.position.set(c.x, BASE + 1000, -4200); clouds.updateMatrix();
 
       snowU.uCam.value.set(c.x, c.y); snowU.uVel.value.set(env.vx, env.vy); snowU.uAsp.value = asp; snowU.uK.value = 2 * th; snowU.uBufH.value = env.bufH;
@@ -848,7 +949,8 @@ export function createBackdrop(scene, camera, hooks = {}) {
       } else if (look.storm <= 0) env.boltT = Math.max(env.boltT, t + 3);
       const ba = t - bolt.t, fl = ba < 0 || ba > 1 ? 0 : Math.exp(-ba * 5) * (Math.floor(ba * 14) % 3 === 1 ? .3 : 1); // two-stroke flicker
       boltMesh.visible = fl > .01; boltU.uA.value = fl * Math.min(1.4, bolt.k);
-      sky.material.uniforms.uFlash.value = clouds.material.uniforms.uFlash.value = fl * Math.min(1, bolt.k) * .9;
+      MS.flash.value = fl * Math.min(1, bolt.k) * .9;
+      MS.flashX.value = .5 + .5 * (bolt.x - c.x) / ((D - bolt.z) * th * asp);
       first = false;
     },
   };

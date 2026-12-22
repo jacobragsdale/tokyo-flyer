@@ -275,14 +275,21 @@ export function updateHUD(s) {
   H.center.classList.toggle('rec', best > 0 && s.dist > best);
 }
 
+// Clear the air for ms: only the reveal's own words (and bad news) get through.
+let quietUntil = 0;
+export function hush(ms) { quietUntil = performance.now() + ms; $('.toasts').replaceChildren(); }
+
 export function toast(text, kind = 'info') {
-  if (!text) return;
+  const staged = kind === 'gate' || kind === 'caption';
+  if (!text || (!staged && kind !== 'bad' && performance.now() < quietUntil)) return;
   const box = $('.toasts');
-  while (box.childElementCount >= 4) box.firstChild.remove();
+  if (box.lastChild?.textContent === text) box.lastChild.remove(); // said again: once is enough
+  while (box.childElementCount >= 2) box.firstChild.remove(); // two lines at most: he's flying right underneath
   const t = document.createElement('div');
   t.className = 'toast ' + kind;
   t.textContent = text;
   box.append(t);
+  if (staged) return void (t.animate([{ opacity: 0, filter: reduced.matches ? 'none' : 'blur(8px)' }, { opacity: 1, filter: reduced.matches ? 'none' : 'blur(0)', offset: 0.14 }, { opacity: 1, offset: 0.78 }, { opacity: 0 }], kind === 'gate' ? 3600 : 2800).onfinish = () => t.remove());
   const frames = reduced.matches
     ? [{ opacity: 0 }, { opacity: 1, offset: 0.1 }, { opacity: 1, offset: 0.75 }, { opacity: 0 }]
     : [
