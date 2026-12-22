@@ -1,15 +1,16 @@
 // Game glue: fixed-step loop, input, camera, run lifecycle and scoring.
-import { makeTerrain, newRider, step, pickup, DT } from './physics.js';
+import { makeTerrain, newRider, step, pickup, nearby, DT } from './physics.js';
+import { makeInput } from './input.js';
 import { makeSky } from './sky.js';
-import { TRACKS, GOAL, loadSave, storeSave, newSave, loadoutStats, buy, payout, progress, weather } from './items.js';
+import { TRACKS, GOAL, loadSave, storeSave, newSave, loadoutStats, buy, payout, isRecord, wallet, progress, weather } from './items.js';
 import { createView } from './view.js';
-import { initUI, showScreen, updateHUD, toast, hush } from './ui.js';
+import { initUI, showScreen, updateHUD, toast, hush, releasePad } from './ui.js';
 import { audio } from './audio.js';
 
 const T = makeTerrain();
 let save = loadSave();
 const demo = new URLSearchParams(location.search).get('yen'); // ?yen=50000: pocket money for a demo (once; the URL is cleaned)
-if (demo) { save.yen += Math.max(0, +demo || 0); storeSave(save); history.replaceState(null, '', location.pathname); }
+if (demo) { save.yen = wallet(save.yen + wallet(demo)); storeSave(save); history.replaceState(null, '', location.pathname); }
 const view = createView(document.getElementById('game'), T, { thunder: (delay, k) => audio.play('thunder', k, delay) });
 // what the world reads from the save: how far the rider has turned, whether they're a dragon yet, and the weather
 const look = () => { const p = progress(save.levels); return (lk = { p, dragon: save.won, won: save.won, legacy: save.legacy, ...weather(p, save.won) }); };
@@ -22,11 +23,13 @@ let mode = 'title', title = true; // title: that screen is up (mode is already '
 let st = loadoutStats(save.levels);
 let r = newRider(T, st);
 const prev = { x: r.x, y: r.y, a: r.a };
-const inp = { up: false, down: false, boost: false, jump: false };
+const input = makeInput(), { inp } = input;
 const cam = { x: r.x + 8, y: r.y, h: 16, roll: 0, mirror: false }; // mirror: framed in the shop's mirror
 const eye = { x: cam.x, y: cam.y, h: cam.h, lead: 0, trauma: 0, punch: 0 }; // smoothed camera before shake
 const TIME_SCALE = 1.2; // research: same trajectories, ~20% snappier
-let freeze = 0, slowT = 0, slowK = 1, cineT = 0; // cineT: the reveal's close-up, s left
+let freeze = 0, slowT = 0, slowK = 1, cineT = 0, line = 0; // cineT: the reveal's close-up, s left; line: its next caption
+let fanfare = 0; // s until the results play the record's fanfare (after the tally); gone if you've left by then
+let cut = false; // the rider jumped across the city between screens: the camera cuts instead of flying after him
 let sky = makeSky(1, T), climbed = 0, note = 0, tick = 0; // falls: metres of climb given this run, notes sung in this one; ticks to a dragon's lip
 let jumpShown = false, wasStalled = false, stallT = -9, acc = 0, next = 0, got = { lanterns: 0, rings: 0, yen: 0 }, milestone = 0, recordShown = false, endTimer = -1, awoke = false;
 const events = [];
@@ -54,7 +57,7 @@ initUI({
     if (key === 'muted') { audio.setMuted(value); if (!value) audio.play('tap'); }
     if (key === 'music') audio.setMusic(value);
   },
-  onInput(name, down) { press(name, down); },
+  onInput(name, down) { input.press(name, down); },
   onTap(ok) { audio.play(ok ? 'tap' : 'deny'); },
   onScreen(name) { // ui.js moves title→shop and results→shop on its own
     title = name === 'title';
@@ -66,61 +69,58 @@ showScreen('title', shopData());
 
 // ------------------------------------------------------------------ input
 
-const KEYS = { ArrowUp: 'up', KeyW: 'up', ArrowDown: 'down', KeyS: 'down', Space: 'boost', ShiftLeft: 'boost', ShiftRight: 'boost' };
-function press(name, down) {
-  if (name === 'up' && down && !inp.up) inp.jump = true;
-  inp[name] = down;
-}
 addEventListener('keydown', e => {
   audio.unlock();
   if (mode !== 'run') return;
   if (e.code === 'Escape') return finish();
-  const k = KEYS[e.code];
-  if (!k) return;
-  e.preventDefault();
-  if (!e.repeat || k === 'down') press(k, true); // ↓ held since the menu still tucks (↑/boost repeats must not pop/fire)
+  if (input.keydown(e)) e.preventDefault();
 });
-addEventListener('keyup', e => { const k = KEYS[e.code]; if (k) press(k, false); });
+addEventListener('keyup', input.keyup);
 addEventListener('pointerdown', () => audio.unlock());
 addEventListener('touchend', () => audio.unlock());
-addEventListener('blur', () => { inp.up = inp.down = inp.boost = false; });
+const letGo = () => { releasePad(); input.letGo(); };
+addEventListener('blur', letGo);
+document.addEventListener('visibilitychange', () => document.hidden && letGo()); // (phones switch away without a blur)
 
 // ------------------------------------------------------------------ run lifecycle
 
 function resetRider() {
   r = newRider(T, st);
   Object.assign(prev, { x: r.x, y: r.y, a: r.a });
+  if (Math.abs(r.x - eye.x) > 160) cut = true;
 }
 
 function startRun() {
   audio.unlock();
   st = loadoutStats(save.levels);
   resetRider();
-  inp.up = inp.down = inp.boost = inp.jump = false;
+  letGo();
   sky = makeSky(save.runs + 1, T); climbed = note = tick = 0;
-  next = 0; got = { lanterns: 0, rings: 0, yen: 0 }; milestone = 0; recordShown = save.best < 20; endTimer = -1; jumpShown = false; awoke = false;
-  acc = 0; freeze = slowT = 0;
+  next = 0; got = { lanterns: 0, rings: 0, yen: 0 }; milestone = 0; recordShown = save.best < 20; // (everything is a record at first: no fuss)
+  endTimer = -1; jumpShown = false; awoke = false;
+  acc = 0; freeze = slowT = cineT = 0;
   view.startRun({ sky, best: save.best });
   mode = 'run';
   showScreen('run', { save });
   audio.play('go');
 }
 
+// what the run would pay if it ended now: the HUD counts up to exactly what the results then hand over
+const earned = dist => payout({ dist, airtime: r.airtime, maxAlt: r.maxAlt, flips: r.flips, landing: r.landing, lanterns: got.lanterns, rings: got.rings }, st.mult, save.best);
+
 function finish() {
   if (mode !== 'run') return;
-  inp.up = inp.down = inp.boost = false;
-  const dist = runDist();
-  const run = { dist, airtime: r.airtime, maxAlt: r.maxAlt, flips: r.flips, landing: r.landing, lanterns: got.lanterns, rings: got.rings };
-  const pay = payout(run, st.mult, save.best);
-  const newRecord = dist > save.best + 0.05;
+  letGo();
+  const dist = runDist(), pay = earned(dist), newRecord = isRecord(dist, save.best);
   const won = awoke || (dist >= GOAL && !save.won);
-  const short = save.best >= 20 && dist < save.best && save.best - dist < 6 + 0.05 * save.best ? save.best - dist : 0; // so close
+  const short = save.best >= 20 && isRecord(save.best, dist) && save.best - dist < 6 + 0.05 * save.best ? save.best - dist : 0; // so close
   save.yen += pay.total; save.runs++;
-  if (newRecord) save.best = dist;
+  save.best = Math.max(save.best, dist);
   if (won) save.won = true;
   storeSave(save);
   mode = 'results';
-  if (won) audio.play('win'); else { audio.play('tally', pay.lines.length); if (newRecord && save.best >= 20) audio.play('best', 1, 0.35 + 0.16 * pay.lines.length + 0.8); }
+  audio.play(won ? 'win' : 'tally', won ? 1 : pay.lines.length);
+  fanfare = !won && newRecord && save.best >= 20 ? 0.35 + 0.16 * pay.lines.length + 0.8 : 0;
   showScreen('results', {
     save,
     summary: { dist, best: save.best, newRecord, won, airtime: r.airtime, maxAlt: r.maxAlt, maxSpeed: r.maxSpeed,
@@ -130,7 +130,7 @@ function finish() {
 
 function pickups() {
   const items = sky.items;
-  while (next < items.length && items[next].x < r.x - 12) next++;
+  next = nearby(items, next, r.x);
   for (let i = next; i < items.length && items[i].x < r.x + 12; i++) {
     const it = items[i];
     if (it.taken || !pickup(r, it, st)) continue;
@@ -189,7 +189,7 @@ function handle(e) {
       if (!r.launched || e.x < 1 || e.airT < 0.25) break;
       if (e.quality === 'perfect') hitStop(0.04);
       if (hard) hitStop(0.07);
-      if (r.landing && !jumpShown) { jumpShown = true; toast(`JUMP ${e.x.toFixed(1)} m`, 'info'); }
+      if (r.landing && !jumpShown) { jumpShown = true; toast(`JUMP ${r.jump.toFixed(1)} m`, 'info'); }
       if (e.flips) toast(flipName(e.flips, e.back), 'great');
       toast({ perfect: 'BUTTER LANDING!', good: 'CLEAN LANDING', hard: 'HARD LANDING', sketchy: 'SKETCHY…' }[e.quality], e.quality === 'perfect' ? 'great' : e.quality === 'good' ? 'good' : 'bad');
       break;
@@ -198,7 +198,7 @@ function handle(e) {
       audio.play('crash'); toast('WIPEOUT!', 'bad');
       eye.trauma += 0.9; eye.punch = 0.06;
       hitStop(0.12, 0.6, 0.35);
-      if (!jumpShown && r.launched) { jumpShown = true; toast(`JUMP ${e.x.toFixed(1)} m`, 'info'); }
+      if (!jumpShown && r.jump != null) { jumpShown = true; toast(`JUMP ${r.jump.toFixed(1)} m`, 'info'); }
       view.fx('crash', e);
       break;
   }
@@ -206,14 +206,13 @@ function handle(e) {
 
 // The first time the rider flies past Tokyo Tower: the koi has leapt the Dragon Gate. Saved on the spot, so the
 // next run starts as a dragon even if this one ends in a wipeout.
+const CINE = 4.2, LINES = [[0.9, '登竜門', 'gate'], [1.7, 'THE KOI BECAME A DRAGON', 'caption']]; // s; s into it, words, kind
 function awaken() {
   awoke = true; save.won = true; storeSave(save);
-  hitStop(0.15, 1.6, 0.35); cineT = 4.2; hush(4200); // nothing else gets to talk over this
+  hitStop(0.15, 1.6, 0.35); cineT = CINE; line = 0; hush(CINE * 1000); // nothing else gets to talk over this
   view.fx('awaken', { look: look() });
   audio.play('awaken');
   eye.trauma += 0.6;
-  setTimeout(() => mode === 'run' && toast('登竜門', 'gate'), 900);
-  setTimeout(() => mode === 'run' && toast('THE KOI BECAME A DRAGON', 'caption'), 1700);
 }
 
 // ------------------------------------------------------------------ camera
@@ -244,10 +243,11 @@ function updateCamera(dt, v) {
     h = Math.max((big ? 4.3 : 1.6) / ((big ? 0.86 : 0.6) * m.h), (big ? 3.5 : 2.3) / (0.8 * m.w * aspect()));
     lead = -(m.cx - 0.5) * h * aspect() + (big ? 0.2 : 0); ty = v.y + (big ? 1.35 : 0.75) - (0.5 - m.cy) * h;
   } else {
-    h = 20; lead = Math.min(11, 0.3 * h * aspect()); ty = v.y + 0.125 * h - 2; // parked at the gate, looking down the in-run
+    h = 20; lead = Math.min(11, 0.3 * h * aspect()); ty = v.y + (title && aspect() < 1 ? 0.34 : 0.025) * h; // parked at the gate, looking down the in-run (on a phone's title, below the words)
   }
   eye.h += (h - eye.h) * damp(h > eye.h ? (cineT > 0 ? 1.6 : 3) : cineT > 0 ? 5 : r.ride ? 2.5 : 1.2, dt);
   eye.lead += (lead - eye.lead) * damp(3, dt);
+  if (cut) { cut = false; Object.assign(eye, { h, lead, x: v.x + lead, y: ty, trauma: 0, punch: 0 }); }
   const tx = mode === 'title' ? 25 : v.x + eye.lead;
   eye.x += (tx - eye.x) * damp(8, dt);
   eye.y += (ty - eye.y) * damp(5, dt);
@@ -289,9 +289,12 @@ const view_r = { x: 0, y: 0, a: 0, vx: 0, vy: 0, speed: 0, ground: true, ride: f
 let last = performance.now();
 function frame(now) {
   requestAnimationFrame(frame);
-  const dt = Math.min((now - last) / 1000, 0.1);
+  const dt = Math.max(0, Math.min((now - last) / 1000, 0.1)); // (the first frame's timestamp can lie before `last`)
   last = now;
   cineT = mode === 'run' ? Math.max(0, cineT - dt) : 0;
+  if (cineT > 0 && line < LINES.length && CINE - cineT >= LINES[line][0]) { toast(LINES[line][1], LINES[line][2]); line++; }
+
+  if (mode === 'results' && fanfare > 0 && (fanfare -= dt) <= 0) audio.play('best');
 
   if (mode === 'run' || mode === 'results') { // after the results come up the rider keeps skidding behind them
     let scale = TIME_SCALE;
@@ -325,10 +328,10 @@ function frame(now) {
       if (m === GOAL && !save.won) awaken();
       else audio.play('milestone', milestone);
     }
-    if (!recordShown && dist > save.best) { recordShown = true; toast('NEW RECORD!', 'great'); audio.play('record'); }
+    if (!recordShown && isRecord(dist, save.best)) { recordShown = true; toast('NEW RECORD!', 'great'); audio.play('record'); }
     updateHUD({ dist, best: save.best, speed: Math.hypot(r.vx, r.vy), alt: Math.max(0, r.y - T.h(r.x)),
       fuel: st.fuel > 0 ? r.fuel / st.fuel : null, goal: GOAL,
-      yen: Math.round((dist + r.airtime * 4 + r.maxAlt * 1.5 + r.flips * 25 + got.lanterns * 5 + got.rings * 15) * st.mult) });
+      yen: earned(dist).total });
   }
 
   // interpolate between the last two physics states for smooth rendering at any refresh rate

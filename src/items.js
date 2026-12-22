@@ -62,15 +62,21 @@ export function newSave() {
 
 const KEY = 'tokyo-flyer-save-v1';
 
+// A finite number, 0 or more, whatever comes in (JSON writes NaN and Infinity as null).
+const amount = (v, max = 999999999) => { v = +v; return Number.isFinite(v) ? Math.min(max, Math.max(0, v)) : 0; };
+export const wallet = v => Math.round(amount(v));
+
+// Any parsed save, old, damaged or edited by hand → one the game can run on. Keeps whatever still makes sense.
+export function cleanSave(s) {
+  const fresh = newSave();
+  if (!s || typeof s !== 'object' || Array.isArray(s)) return fresh;
+  return { ...fresh, ...s, yen: wallet(s.yen), best: amount(s.best), runs: wallet(s.runs), won: !!s.won, legacy: wallet(s.legacy),
+    levels: Object.fromEntries(TRACKS.map(t => [t.id, Math.floor(amount(s.levels?.[t.id], t.tiers.length - 1))])),
+    settings: { muted: s.settings?.muted === true, music: s.settings?.music !== false } };
+}
+
 export function loadSave() {
-  try {
-    const s = JSON.parse(localStorage.getItem(KEY));
-    if (s && s.levels) {
-      const fresh = newSave();
-      return { ...fresh, ...s, levels: { ...fresh.levels, ...s.levels }, settings: { ...fresh.settings, ...s.settings } };
-    }
-  } catch { /* private mode or corrupt save: start fresh */ }
-  return newSave();
+  try { return cleanSave(JSON.parse(localStorage.getItem(KEY))); } catch { return newSave(); /* private mode or corrupt save: start fresh */ }
 }
 
 export function storeSave(save) {
@@ -142,6 +148,9 @@ export function weather(p, dragon = false) {
 // Flat pay for every jump that touches down: most of a beginner's income (so the first item is 2–3 runs away),
 // noise by the mid-game. Not paid for a run ended mid-air, so quitting early never earns more than playing.
 export const RUN_BONUS = 40;
+
+// A record is 5 cm or more: less wouldn't show in the read-outs. The callout, the badge and the save all ask here.
+export const isRecord = (dist, best) => dist >= best + 0.05;
 
 // One-off bonuses the first time a distance is reached.
 export const MILESTONES = [[100, 100], [250, 200], [500, 400], [1000, 800], [2000, 1500], [GOAL, 3000]];

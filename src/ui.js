@@ -183,8 +183,9 @@ export function initUI(handlers) {
     if (!el && e.target.closest('.card.poor .buyrow')) h.onTap?.(false); // can't afford it: say so
     if (!el || el.disabled) return;
     if (el.dataset.act === 'settings' || el.closest('dialog')) h.onTap?.(true); // (the others change the screen, or have a sound of their own)
-    // A pointer click leaves focus on BUY, and Space would then buy again instead of launching.
-    if (el.dataset.act === 'buy' && e.detail) el.blur();
+    // A pointer click leaves focus on BUY, and Space would then buy again instead of launching. Same for the gear: closing
+    // the settings would hand focus back to it.
+    if ((el.dataset.act === 'buy' || el.dataset.act === 'settings') && e.detail) el.blur();
     ACT[el.dataset.act](el);
   });
   dlg.addEventListener('click', e => e.target === dlg && dlg.close()); // backdrop click
@@ -213,7 +214,7 @@ export function initUI(handlers) {
       e.preventDefault();
       b._ids.add(e.pointerId);
       press(b, true);
-      b.setPointerCapture(e.pointerId); // keeps the press while the thumb drifts off the button
+      try { b.setPointerCapture(e.pointerId); } catch { /* already lifted */ } // keeps the press while the thumb drifts off the button
     });
     const up = e => { b._ids.delete(e.pointerId); if (!b._ids.size) press(b, false); };
     for (const t of ['pointerup', 'pointercancel', 'pointerleave', 'lostpointercapture']) b.addEventListener(t, up);
@@ -228,12 +229,14 @@ function press(b, on) {
   h.onInput(b.dataset.in, on);
 }
 
+export function releasePad() { for (const b of root.querySelectorAll('[data-in]')) { b._ids.clear(); press(b, false); } }
+
 export function showScreen(name, data = {}) {
   S.save = data.save ?? S.save;
   S.tracks = data.tracks ?? S.tracks;
   S.goal = data.goal ?? S.goal;
   if (name !== 'run') {
-    for (const b of root.querySelectorAll('[data-in]')) { b._ids.clear(); press(b, false); }
+    releasePad(); quietUntil = 0;
     $('.toasts').replaceChildren(); // run callouts must not float over the results / shop (e.g. after Esc mid-air)
   }
   if (name !== 'shop' && dlg.open) dlg.close();

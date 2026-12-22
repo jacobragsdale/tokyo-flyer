@@ -71,6 +71,7 @@ npm ci && npm run deploy   # copies index.html, style.css, src and vendor to dis
 ```sh
 node test/sim.mjs            # physics + sky self-checks, distance per loadout in still air and in real skies
 node test/sim.mjs progress   # simulated playthroughs by a clumsy and a decent bot pilot
+node test/edge.mjs           # damaged saves, stuck keys, exact prices, and hundreds of riders who do everything but fly
 node test/score.mjs          # proofreads the score and checks the instruments
 ```
 

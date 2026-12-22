@@ -714,6 +714,7 @@ export function createRider() {
   function setLook(l) {
     look.p = l.p ?? look.p; look.dragon = !!l.dragon; look.stage = stage(look.p);
     look.n = 7 + 29 * look.p; // the tie lengthens with every purchase
+    if (!look.dragon) { st.shed = 0; tieU.uAlpha.value = 1; } // a new salaryman after the reveal: he gets his tie back
     const past = k => +(look.stage > k); // DRIFT[k] reached: novelty tie, scales, then the tail
     tieU.uKoi.value = past(0); tieU.uScale.value = past(4); tieU.uTail.value = past(7);
     st.init = false; apply();

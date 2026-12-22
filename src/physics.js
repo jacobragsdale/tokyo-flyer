@@ -73,7 +73,7 @@ export function newRider(T, st) {
     x, y: T.h(x), vx: 0, vy: 0, a: Math.atan(T.slope(x)), w: 0,
     s: 1.5,            // speed along the surface while grounded (push-off)
     ground: true, fuel: st.fuel, tuck: false, boosting: false, glide: false, crashed: false, done: false,
-    t: 0, launched: false, lipT: -1, popped: false, rot: 0, still: 0, stuck: 0, gd: 0, airT: 0, latch: 0, stalled: false,
+    t: 0, launched: false, lipT: -1, popped: false, rot: 0, turns: 0, still: 0, stuck: 0, gd: 0, airT: 0, latch: 0, stalled: false,
     maxX: 0, maxAlt: 0, maxSpeed: 0, airtime: 0, flips: 0, landing: null,
     jump: null, landT: 0, // the score: where the first touchdown past the lip happened (ski-jump style)
     lip: T,               // the lip we're heading for or just left: the kicker's, then each dragon's head
@@ -137,13 +137,13 @@ export function step(r, inp, st, T, ev, sky = null) {
   }
   // run ends once we've been (nearly) stationary on the snow for a moment, or stopped gaining ground
   r.still = r.ground && Math.abs(r.s) < 0.3 ? r.still + dt : 0;
-  r.stuck = r.ground && r.launched && r.x < r.maxX - 0.01 ? r.stuck + dt : 0;
+  r.stuck = r.ground && !r.ride && r.launched && r.x < r.maxX - 0.01 ? r.stuck + dt : 0;
   if (r.still > (r.x < 0 ? 1.5 : 0.5) || r.stuck > 2 || r.t > 900) { r.done = true; ev.push({ type: 'stop', x: r.x, y: r.y }); }
 }
 
 function pop(r, T, ev, coyote = false) {
   // timing is judged in time-to-lip so the window feels the same at every speed
-  const lip = r.lip, tLip = coyote ? 0 : r.ground && r.x < lip.lipX ? (lip.lipX - r.x) / Math.max(1, r.s) : Infinity;
+  const lip = coyote ? r.lip : r.ride ?? T, tLip = coyote ? 0 : r.ground && r.x < lip.lipX ? (lip.lipX - r.x) / Math.max(1, r.s) : Infinity;
   const perfect = !coyote && tLip <= PERFECT_T;
   const a = coyote ? lip.kick : Math.atan((r.ride ?? T).at(r.x).d1);
   const p = coyote ? POP * 0.7 : POP + (perfect ? POP_PERFECT : 0);
@@ -181,7 +181,7 @@ function stepGround(r, inp, st, T, ev, dt, sky) {
   let acc = -G * sn - ((0.5 * RHO * cda) / M) * r.s * Math.abs(r.s);
   if (r.boosting) acc += st.thrust;
   // Coulomb friction as an impulse that can stop but never reverse the motion
-  const v1 = r.s + acc * dt, f = mu * N * dt;
+  const v1 = r.s + acc * dt, f = mu * Math.max(0, N) * dt; // (a wipeout hugs the crests: no weight there, no friction, and never a push)
   r.s = Math.abs(v1) <= f ? 0 : v1 - Math.sign(v1) * f;
 
   const nx = r.x + r.s * c * dt;
@@ -226,6 +226,7 @@ function stepAir(r, inp, st, T, ev, dt, sky) {
   const g = r.crashed || !r.launched ? null : st.glider;
   r.glide = !!g;
   r.tuck = false;
+  if (r.airT === 0) r.turns = 0; // just took off: no flips announced yet
   r.airT += dt;
   const sp = Math.hypot(r.vx, r.vy);
   const gam = Math.atan2(r.vy, r.vx);
@@ -291,8 +292,8 @@ function stepAir(r, inp, st, T, ev, dt, sky) {
     return board(r, D, ev);
   }
 
-  const before = Math.floor(Math.abs(r.rot - r.w * dt) / TAU), after = Math.floor(Math.abs(r.rot) / TAU);
-  if (after > before) ev.push({ type: 'flip', x: r.x, y: r.y, n: after });
+  const turns = Math.floor(Math.abs(r.rot) / TAU);
+  if (turns > r.turns) ev.push({ type: 'flip', x: r.x, y: r.y, n: r.turns = turns }); // once each, however he rocks about the full turn
 
   if (r.y >= T.h(r.x)) return;
   if (x0 >= 0 && r.x < 0 && r.y < T.lipY) { // flew back into the kicker's front face
@@ -330,6 +331,14 @@ function leaveFall(r, ev) {
   r.fall = null; r.swim = 0;
 }
 
+// Where to look for pickups: the first item still within `back` m behind x. i = the last answer; it moves both ways, so a
+// loop back over the city finds what the first pass missed.
+export function nearby(items, i, x, back = 12) {
+  while (i < items.length && items[i].x < x - back) i++;
+  while (i > 0 && items[i - 1].x >= x - back) i--;
+  return i;
+}
+
 // Lanterns and rings (sky.js): true if the rider touches one. A ring is a kick along the way you're going; a lantern is an
 // ember for the booster, so flying the line pays for the next burn.
 export function pickup(r, it, st) {
@@ -364,7 +373,7 @@ function touchDown(r, st, T, ev, xEnd) {
     const e2 = T.at(xEnd), c2 = 1 / Math.sqrt(1 + e2.d1 * e2.d1);
     r.ground = true; r.glide = false; r.x = xEnd; r.y = e2.h; r.a = Math.atan(e2.d1); r.w = 0;
     r.s = vt; r.vx = vt * c2; r.vy = vt * e2.d1 * c2;
-    if (r.launched && r.jump == null && r.x > 0) { r.jump = r.x; r.landT = r.t; r.landing = 'good'; }
+    if (r.launched && r.jump == null && r.x > 0) { r.jump = Math.max(r.x, r.maxX); r.landT = r.t; r.landing = 'good'; }
     return;
   }
   // Tiers: butter (lined up + soft: full speed + a kick), clean, sketchy (off-angle: lose up to 30 %),
@@ -379,10 +388,11 @@ function touchDown(r, st, T, ev, xEnd) {
   const flips = q === 'crash' ? 0 : Math.round(Math.abs(r.rot) / TAU), back = r.rot > 0;
 
   r.ground = true; r.y = e.h; r.a = slopeA; r.w = 0; r.glide = false;
-  const kick = (q === 'perfect' ? 2 : 0) + flips * 2.5; // Tiny Wings / Alto-style reward
+  const kick = r.launched ? (q === 'perfect' ? 2 : 0) + flips * 2.5 : 0; // Tiny Wings / Alto-style reward (for the flight, not for hopping down the in-run)
   r.s = vt * keep + Math.sign(vt || 1) * kick;
   if (q === 'crash') r.crashed = true;
-  if (r.launched && r.jump == null && r.x > 0) { r.jump = r.x; r.landT = r.t; r.landing = q; r.flips = flips; }
+  // (scored at the furthest he got: whoever loops back before touching down keeps the distance the HUD already gave him)
+  if (r.launched && r.jump == null && r.x > 0) { r.jump = Math.max(r.x, r.maxX); r.landT = r.t; r.landing = q; r.flips = flips; }
   else if (r.launched && flips) r.flips += flips;
   r.rot = 0;
   r.vx = r.s * c; r.vy = r.s * sn;

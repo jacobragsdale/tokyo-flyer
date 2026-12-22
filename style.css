@@ -435,11 +435,13 @@ kbd {
 @media (min-width: 1600px) and (min-height: 900px) { :is(.shop, .run, .results, .settings) { zoom: 1.25; } }
 @media (min-width: 2400px) and (min-height: 1300px) { :is(.shop, .run, .results, .settings) { zoom: 1.6; } }
 @media (max-width: 560px) {
-  .results .panel { grid-template-columns: 1fr; }
+  .results .panel { display: flex; flex-direction: column; gap: 12px; } /* one column, and one box for the pinned lines below to stick to */
+  .rcol { display: contents; }
 }
 @media (max-width: 560px), (max-height: 500px) {
   /* the results panel can outgrow the screen here: pin the buttons, on a panel-coloured strip over what scrolls under them */
-  .results .go { position: sticky; bottom: 0; background: #191a24; box-shadow: 0 0 0 14px #191a24; }
+  .results .go { position: sticky; bottom: 0; z-index: 1; background: #191a24; box-shadow: 0 0 0 14px #191a24; }
+  .results .total { position: sticky; bottom: 50px; background: #191a24; box-shadow: 0 0 0 6px #191a24; } /* what the run paid is the one line that must never be below the fold */
 }
 @media (max-width: 640px) {
   .brand { display: none; }
@@ -454,6 +456,7 @@ kbd {
   .gauge { padding: 4px 8px; }
   .gauge b { font-size: 17px; }
   .runyen { font-size: 18px; }
+  .toasts, .toast.gate { top: max(20%, calc(var(--pt) + 140px)); } /* and the callouts start under them, notch or not */
 }
 @media (max-height: 500px) {
   .shop { gap: 8px; }

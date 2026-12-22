@@ -770,7 +770,8 @@ export function createView(canvas, T, hooks = {}) {
   // look = { p, dragon, won, legacy, petals, rain, storm }: how far the rider has turned, and the weather that follows
   function setLook(look) {
     rider.setLook(look); backdrop.setLook(look);
-    pdMesh.visible = !!look.dragon; PD.grow = 1; F.wake = 0; rider.fade(1);
+    if (look.dragon) rider.shed(0); // (whatever the reveal was still in the middle of)
+    pdMesh.visible = !!look.dragon; pdMesh.material.uniforms.uAlpha.value = 1; PD.grow = 1; F.wake = 0; rider.fade(1);
     rain = look.rain ?? rain;
     // until the reveal the dragon you ride wears your colours; after it, that one is you, and the others carry you
     const [c1, c2, koi] = look.dragon ? [TN.blue1, TN.green1, 0] : [PLAYER_DRAGON.c1, PLAYER_DRAGON.c2, 1], u = rdMesh.material.uniforms;
