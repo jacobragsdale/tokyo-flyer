@@ -1,8 +1,9 @@
 // Headless physics checks + a bot pilot for tuning distances and the economy.
 // Run: node test/sim.mjs            (asserts + loadout table)
-//      node test/sim.mjs progress   (also simulates a whole playthrough)
+//      node test/sim.mjs progress   (also simulates whole playthroughs, by two kinds of player)
 import assert from 'node:assert/strict';
-import { makeTerrain, newRider, step, DT, G, wrap } from '../src/physics.js';
+import { makeTerrain, newRider, step, pickup, DT, G, SWIM, wrap } from '../src/physics.js';
+import { makeSky, water, FIRST_FALL, GATE_X } from '../src/sky.js';
 import { TRACKS, loadoutStats, newSave, nextTier, buy, payout, GOAL, progress, stage, weather, DRIFT } from '../src/items.js';
 
 const T = makeTerrain();
@@ -42,6 +43,72 @@ for (const gl of [1, 2, 3, 4, 5]) {
     step(r, inp, st, T, []);
     if (r.ground) break;
     assert.ok(E() <= e0 + 1e-6, `glider ${gl} gained energy at step ${i}: ${E() - e0}`);
+  }
+}
+
+// --- the sky: same run number, same sky; falls in order and apart; dragon tracks smooth, clear of the street, and kicking up
+for (const seed of [1, 2, 7, 40, 1000]) {
+  const S = makeSky(seed, T), again = makeSky(seed, T), bare = s => JSON.stringify([s.falls, s.items, s.rides.map(d => [d.x0, d.x1, d.h(d.x1)])]);
+  assert.equal(bare(S), bare(again), `sky ${seed} is not deterministic`);
+  assert.equal(S.falls[0].x, FIRST_FALL);
+  assert.equal(S.falls.filter(f => f.gate).length, 1, 'exactly one Dragon Gate');
+  assert.equal(S.falls.find(f => f.gate).x, GATE_X);
+  S.falls.forEach((f, i) => i && assert.ok(f.x - f.hw > S.falls[i - 1].x + S.falls[i - 1].hw + 20, `falls ${i - 1} and ${i} of sky ${seed} crowd each other`));
+  assert.ok(S.items.every((it, i) => it.id === i && (!i || it.x >= S.items[i - 1].x) && it.y > T.h(it.x) + 1), 'pickups must be sorted and above the street');
+  for (const D of S.rides) {
+    for (let x = D.x0 + 0.1; x < D.x1 - 0.1; x += 0.7) {
+      const e = 1e-3, { h, d1, d2 } = D.at(x); // (at() reuses its object)
+      assert.ok(Math.abs((D.h(x + e) - D.h(x - e)) / (2 * e) - d1) < 1e-3, `dragon slope mismatch at ${x}`);
+      assert.ok(Math.abs((D.h(x + e) - 2 * h + D.h(x - e)) / (e * e) - d2) < 0.05, `dragon curvature mismatch at ${x}`);
+      assert.ok(h > T.h(x) + 8, `the dragon at ${D.x0.toFixed(0)} scrapes the street at ${x.toFixed(0)}`);
+    }
+    assert.ok(D.kick > 0.25, 'a dragon must end looking up');
+  }
+}
+
+// --- a rising fall pays once, and never more than SWIM · pays, however it's flown: wild inputs, bobbing in and out,
+// and coming back around for more. (Drag and lift can only take energy away, so any gain at all is the water's; a butter landing's
+// speed bonus is the ground's, so the touchdown step doesn't count.)
+for (const gl of [0, 1, 2, 3, 4, 5]) for (const wild of [false, true]) {
+  const S = makeSky(3, T), f = S.falls[4], st = loadoutStats({ ...newSave().levels, glider: gl }), r = newRider(T, st), empty = { ...S, rides: [], fallAt: () => f };
+  Object.assign(r, { ground: false, launched: true });
+  let seed = 11 + gl, inp = { up: true }, gained = 0;
+  for (let visit = 0; visit < 6; visit++) {
+    Object.assign(r, { x: f.x - f.hw - 5, y: f.y + 12, vx: 24, vy: 4, a: 0.2, w: 0 });
+    for (let i = 0; i < 240 * 8 && !r.ground; i++) {
+      if (wild && i % 20 === 0) { seed = (seed * 16807) % 2147483647; inp = { up: seed % 3 > 0, down: seed % 5 === 0 }; }
+      const e0 = 0.5 * (r.vx ** 2 + r.vy ** 2) + G * r.y;
+      step(r, inp, st, T, [], empty);
+      if (!r.ground) gained += Math.max(0, 0.5 * (r.vx ** 2 + r.vy ** 2) + G * r.y - e0);
+    }
+    Object.assign(r, { ground: false, crashed: false, done: false });
+  }
+  assert.ok(gained <= SWIM * f.pays * 1.02, `glider ${gl} got ${(gained / G).toFixed(1)} m out of a fall good for ${(SWIM * f.pays / G).toFixed(1)}`);
+  if (gl && !wild) assert.ok(gained > SWIM * f.pays * 0.4, `glider ${gl} only got ${(gained / G).toFixed(1)} m by holding ↑ in a fall`);
+}
+
+// --- touching down in the water ends the swim: no push, sound or spray left running along the street
+{
+  const S = makeSky(3, T), f = S.falls[1], st = loadoutStats({ ...newSave().levels, glider: 2 }), r = newRider(T, st), ev = [];
+  Object.assign(r, { x: f.x, y: T.h(f.x) + 6, vx: 14, vy: -6, a: 0, ground: false, launched: true });
+  for (let i = 0; i < 240 * 3 && r.jump == null; i++) step(r, { up: i < 12 }, st, T, ev, S);
+  assert.ok(r.jump != null && r.ground && !r.fall && r.swim === 0 && ev.filter(e => e.type === 'fall').length === 1, `landing in a fall left it running: ${ev.map(e => e.type)}`);
+}
+
+// --- dragons: come down on one, get carried to its head, pop off it like the lip; each carries you once
+{
+  const S = makeSky(3, T), D = S.rides[0], st = loadoutStats({ ...newSave().levels, glider: 2 });
+  for (const v of [9, 20, 45]) {
+    const r = newRider(T, st), ev = [], x = D.x0 + 25, inp = {};
+    Object.assign(r, { x, y: D.h(x) + 2, vx: v, vy: -3, a: 0, ground: false, launched: true });
+    let ticks = 0;
+    for (; ticks < 240 * 12 && !ev.some(e => e.type === 'pop'); ticks++) { if (r.ride && r.x > D.x1 - 0.06 * r.s) inp.jump = true; step(r, inp, st, T, ev, S); }
+    const pop = ev.find(e => e.type === 'pop');
+    assert.ok(ev.some(e => e.type === 'board') && pop?.ride && pop.perfect && !r.crashed, `riding a dragon from ${v} m/s went wrong: ${ev.map(e => e.type)}`);
+    assert.ok(r.vy > 6 && r.jump == null, 'a dragon must throw you up, and must not count as touching down');
+    Object.assign(r, { x, y: D.h(x) + 2, vx: v, vy: -3, a: 0 }); ev.length = 0;
+    for (let i = 0; i < 240; i++) step(r, {}, st, T, ev, S);
+    assert.ok(!ev.some(e => e.type === 'board'), 'a dragon carried the same rider twice');
   }
 }
 
@@ -134,6 +201,54 @@ export function fly(levels, skill = 'best', trace = false) {
 const lv = o => ({ ...newSave().levels, ...o });
 const fmt = r => `${r.dist.toFixed(0).padStart(6)} m  lip ${(r.lip * 3.6).toFixed(0).padStart(3)} km/h  air ${r.airtime.toFixed(1).padStart(5)} s  alt ${r.maxAlt.toFixed(0).padStart(4)}  vmax ${(r.maxSpeed * 3.6).toFixed(0).padStart(4)}  ${r.landing}  t=${r.t.toFixed(0)}s`;
 
+// --- pilots in the real sky: what a player actually flies. Decisions at 20 Hz, with a seeded human wobble.
+//   off:    boosts off the lip, then hands off
+//   novice: also holds ↑ in the falls, with sloppy timing, and misses some altogether
+//   decent: also comes in low to the foot of a fall, and levels off when it's spent
+const PILOT = { off: null, novice: { jit: 0.35, miss: 0.3, up: 1.4 }, decent: { jit: 0.22, miss: 0.1, up: 0.95, dives: true } };
+const TRIM = [0, 11, 14, 17, 26, 26]; // m/s: a comfortable glide per glider
+const skies = new Map();
+export function cruise(levels, seed, kind) {
+  if (!skies.has(seed)) skies.set(seed, makeSky(seed, T));
+  const S = skies.get(seed), P = PILOT[kind], st = loadoutStats(levels), r = newRider(T, st), inp = {}, ev = [], taken = new Set();
+  let s = seed * 7919 + 1, n = 0, i0 = 0, cmd = {}, f = null, jit = 0, miss = false, out = 0, climbed = 0, lanterns = 0, rings = 0;
+  const rnd = () => ((s = (s * 48271) % 2147483647) / 2147483647);
+  const decide = () => {
+    const alt = r.y - T.h(r.x), v = Math.hypot(r.vx, r.vy), nf = S.falls.find(q => q.x + q.hw > r.x);
+    if (!P) return { t: r.airT < 8 && r.fuel > 0 ? 0.4 : null, boost: r.airT < 8 };
+    if (nf !== f) { f = nf; jit = (rnd() * 2 - 1) * P.jit; miss = rnd() < P.miss; out = r.t; }
+    const foot = f.x - f.hw * 0.85, d = foot - r.x - r.vx * jit, slope = (r.y - f.y - f.top * 0.35) / Math.max(5, d - v * 0.5);
+    if (d < 0 && !miss && !(r.fall && r.left <= 0) && alt < f.top && r.a < P.up) return { up: true, boost: !!P.dives && r.airtime > 6 && r.fuel > 0.1 };
+    if (r.airtime < 6 && r.fuel > 0.02) return { t: 0.4, boost: true };
+    if (P.dives && r.t - out < 0.9 && r.a > 0 && v < 1.2 * TRIM[levels.glider]) return { t: -0.15 };
+    if (P.dives && !miss && d > 0 && d < v * 3.5 && slope > 0.18 && slope < 0.7) return { t: -Math.min(0.5, slope) };
+    if (alt < 12 && r.fuel > 0.15 && r.vy < -1) return { t: 0.3, boost: true };
+    return { t: alt < 10 ? 0.16 : 0.08 };
+  };
+  while (!r.done && !(r.jump != null && r.t - r.landT > 2.5) && r.t < 900) {
+    inp.up = inp.down = inp.boost = false;
+    if (r.ground) {
+      inp.down = !r.launched;
+      if (r.ride ? r.ride.x1 - r.x < r.s * 0.08 : !r.launched && r.x > -1.2 && r.x < 0) inp.jump = true;
+    } else if (r.jump == null) {
+      if (n++ % 12 === 0) cmd = decide();
+      const near = (r.y - T.h(r.x)) / Math.max(0.5, -r.vy) < 0.35;
+      inp.boost = !!cmd.boost;
+      if (cmd.up) inp.up = true;
+      else if (cmd.t != null && !near) { const e = wrap(cmd.t - r.a); inp.up = e > 0.03; inp.down = e < -0.03; }
+    }
+    ev.length = 0;
+    step(r, inp, st, T, ev, S);
+    for (const e of ev) if (e.type === 'fall') climbed += e.gain;
+    while (i0 < S.items.length && S.items[i0].x < r.x - 12) i0++;
+    for (let i = i0; i < S.items.length && S.items[i].x < r.x + 12; i++) {
+      if (taken.has(i) || !pickup(r, S.items[i], st)) continue;
+      taken.add(i); if (S.items[i].kind === 'ring') rings++; else lanterns++;
+    }
+  }
+  return { dist: r.jump ?? 0, airtime: r.airtime, maxAlt: r.maxAlt, flips: r.flips, landing: r.landing, lanterns, rings, climbed, rides: r.rides, t: r.t };
+}
+
 const rows = [
   ['start, no input', lv({}), 'none'],
   ['start', lv({})],
@@ -151,24 +266,48 @@ const rows = [
 ];
 for (const [name, l, skill] of rows) console.log(name.padEnd(18), fmt(fly(l, skill)));
 
+// --- the falls must reward whoever swims up them, at every rung of the ladder, and every flight must still end
+console.log('\nin the sky, mean of 16 (m)   hands off    novice    decent   falls climbed  dragons  lanterns  longest');
+const mean = (a, k) => a.reduce((s, r) => s + r[k], 0) / a.length, SEEDS = Array.from({ length: 16 }, (_, i) => i + 1);
+for (const [name, l] of [
+  ['glider1', lv({ glider: 1 })], // the first umbrella alone must reach the first fall: that's where the game starts
+  ['gate2 glider1', lv({ gate: 1, glider: 1 })],
+  ['g2 s1 gl1', lv({ gate: 1, sled: 1, glider: 1 })],
+  ['glider2', lv({ glider: 2 })],
+  ['g3 s2 gl2 b1', lv({ gate: 2, sled: 2, glider: 2, booster: 1, charm: 1 })],
+  ['g4 s3 gl3 b2', lv({ gate: 3, sled: 3, glider: 3, booster: 2, charm: 2 })],
+  ['g5 s4 gl4 b3', lv({ gate: 4, sled: 4, glider: 4, booster: 3, charm: 2 })],
+  ['max', lv({ gate: 5, sled: 5, glider: 5, booster: 4, charm: 2 })],
+]) {
+  const [off, nov, dec] = ['off', 'novice', 'decent'].map(k => SEEDS.map(s => cruise(l, s, k))), m = a => mean(a, 'dist');
+  const long = Math.max(...dec.map(r => r.t));
+  console.log(name.padEnd(26), ...[off, nov, dec].map(a => m(a).toFixed(0).padStart(9)), (mean(dec, 'climbed').toFixed(0) + ' m').padStart(14), mean(dec, 'rides').toFixed(1).padStart(9), mean(dec, 'lanterns').toFixed(0).padStart(9), (long / 1.2).toFixed(0).padStart(7) + ' s');
+  assert.ok(m(dec) > 1.1 * m(off), `${name}: flying the falls (${m(dec).toFixed(0)} m) barely beats doing nothing (${m(off).toFixed(0)} m)`);
+  assert.ok(m(nov) > 0.97 * m(off), `${name}: a clumsy try at the falls (${m(nov).toFixed(0)} m) is worse than doing nothing (${m(off).toFixed(0)} m)`);
+  assert.ok(long < 420 && [...nov, ...dec].every(r => r.dist < 3.6 * GOAL), `${name}: a flight never came down`);
+}
+
 if (process.argv[2] === 'trace') console.log(fly(lv({}), 'good', true).log.join('\n'));
 
-// --- playthrough: greedy buyer, 'good' pilot ------------------------------------------------
-if (process.argv[2] === 'progress') {
+// --- playthroughs: a greedy buyer, flown by each kind of pilot --------------------------------
+if (process.argv[2] === 'progress') for (const kind of ['novice', 'decent']) {
   const save = newSave();
-  let runs = 0, time = 0;
-  while (runs < 200) {
-    const r = fly(save.levels);
-    runs++; time += r.t + 12; // + time spent in menus
+  let time = 0, slump = 0, drought = 0;
+  console.log(`\n${kind}`);
+  while (save.runs < 120 && save.best < GOAL) {
+    const r = cruise(save.levels, ++save.runs, kind);
+    time += r.t / 1.2 + 12; // the game runs at 1.2×; + time spent in menus
     const pay = payout(r, loadoutStats(save.levels).mult, save.best);
     save.yen += pay.total; save.best = Math.max(save.best, r.dist);
-    // buy cheapest available upgrades
-    for (;;) {
-      const opts = TRACKS.map(t => [t.id, nextTier(save, t.id)]).filter(([, t]) => t && t.price <= save.yen).sort((a, b) => a[1].price - b[1].price);
-      if (!opts.length) break;
-      buy(save, opts[0][0]);
+    const bought = [];
+    for (;;) { // the cheapest upgrade, for as long as there's money
+      const [t] = TRACKS.map(t => [t.id, nextTier(save, t.id)]).filter(([, t]) => t && t.price <= save.yen).sort((a, b) => a[1].price - b[1].price);
+      if (!t) break;
+      buy(save, t[0]); bought.push(t[1].name);
     }
-    if (runs % 3 === 0 || save.best >= GOAL) console.log(`run ${String(runs).padStart(3)}  ${(time / 60).toFixed(1).padStart(5)} min  dist ${r.dist.toFixed(0).padStart(5)}  +¥${pay.total}  best ${save.best.toFixed(0)}  levels ${JSON.stringify(save.levels)}`);
-    if (save.best >= GOAL) { console.log(`GOAL after ${runs} runs, ${(time / 60).toFixed(1)} min`); break; }
+    drought = bought.length ? 0 : drought + 1; slump = Math.max(slump, drought);
+    console.log(`run ${String(save.runs).padStart(3)} ${(time / 60).toFixed(1).padStart(5)} min ${r.dist.toFixed(0).padStart(5)} m  +¥${String(pay.total).padEnd(6)} ${bought.join(', ')}`);
   }
+  console.log(`${kind}: ${save.best >= GOAL ? 'GOAL' : 'NO GOAL'} after ${save.runs} runs, ${(time / 60).toFixed(1)} min; longest wait for something to buy: ${slump} runs`);
+  assert.ok(save.best >= GOAL && save.runs >= 12 && save.runs <= 45, `${kind}: the tower took ${save.runs} runs`);
 }

@@ -1,5 +1,6 @@
-// Game glue: fixed-step loop, input, camera, run lifecycle, pickups and scoring.
-import { makeTerrain, newRider, step, DT } from './physics.js';
+// Game glue: fixed-step loop, input, camera, run lifecycle and scoring.
+import { makeTerrain, newRider, step, pickup, DT } from './physics.js';
+import { makeSky } from './sky.js';
 import { TRACKS, GOAL, loadSave, storeSave, newSave, loadoutStats, buy, payout, progress, weather } from './items.js';
 import { createView } from './view.js';
 import { initUI, showScreen, updateHUD, toast } from './ui.js';
@@ -26,7 +27,8 @@ const cam = { x: r.x + 8, y: r.y, h: 16, roll: 0 };
 const eye = { x: cam.x, y: cam.y, h: cam.h, lead: 0, trauma: 0, punch: 0 }; // smoothed camera before shake
 const TIME_SCALE = 1.2; // research: same trajectories, ~20% snappier
 let freeze = 0, slowT = 0, slowK = 1, cineT = 0; // cineT: the reveal's close-up, s left
-let jumpShown = false, wasStalled = false, stallT = -9, acc = 0, items = [], next = 0, got = { lanterns: 0, rings: 0, yen: 0 }, milestone = 0, recordShown = false, endTimer = -1, awoke = false;
+let sky = makeSky(1, T), climbed = 0, note = 0, tick = 0; // falls: metres of climb given this run, notes sung in this one; ticks to a dragon's lip
+let jumpShown = false, wasStalled = false, stallT = -9, acc = 0, next = 0, got = { lanterns: 0, rings: 0, yen: 0 }, milestone = 0, recordShown = false, endTimer = -1, awoke = false;
 const events = [];
 
 const shopData = () => ({ save, tracks: TRACKS, goal: GOAL });
@@ -93,10 +95,10 @@ function startRun() {
   st = loadoutStats(save.levels);
   resetRider();
   inp.up = inp.down = inp.boost = inp.jump = false;
-  items = spawnItems(save.runs + 1);
+  sky = makeSky(save.runs + 1, T); climbed = note = tick = 0;
   next = 0; got = { lanterns: 0, rings: 0, yen: 0 }; milestone = 0; recordShown = save.best < 20; endTimer = -1; jumpShown = false; awoke = false;
   acc = 0; freeze = slowT = 0;
-  view.startRun({ items, best: save.best });
+  view.startRun({ sky, best: save.best });
   mode = 'run';
   showScreen('run', { save });
   audio.play('whoosh', 0.5);
@@ -110,6 +112,7 @@ function finish() {
   const pay = payout(run, st.mult, save.best);
   const newRecord = dist > save.best + 0.05;
   const won = awoke || (dist >= GOAL && !save.won);
+  const short = save.best >= 20 && dist < save.best && save.best - dist < 6 + 0.05 * save.best ? save.best - dist : 0; // so close
   save.yen += pay.total; save.runs++;
   if (newRecord) save.best = dist;
   if (won) save.won = true;
@@ -119,48 +122,20 @@ function finish() {
   showScreen('results', {
     save,
     summary: { dist, best: save.best, newRecord, won, airtime: r.airtime, maxAlt: r.maxAlt, maxSpeed: r.maxSpeed,
-      flips: r.flips, landing: r.landing, lanterns: got.lanterns, rings: got.rings, lines: pay.lines, total: pay.total },
+      flips: r.flips, landing: r.landing, lanterns: got.lanterns, rings: got.rings, climbed, rides: r.rides, short, lines: pay.lines, total: pay.total },
   });
 }
 
-// Lantern arcs and boost rings, seeded per run so each run differs but replays are stable.
-function spawnItems(seed) {
-  let s = seed * 9301 + 49297;
-  const rnd = () => ((s = (s * 233280 + 49297) % 2147483647) / 2147483647);
-  const out = [];
-  const far = Math.max(400, save.best * 1.6 + 300);
-  let id = 0;
-  for (let x = 25 + rnd() * 20; x < far; x += 25 + rnd() * 45 + x * 0.03) {
-    const alt = 3 + rnd() * Math.min(60, 6 + x * 0.12);
-    if (rnd() < 0.18 && x > 80) { out.push({ id: id++, kind: 'ring', x, y: T.h(x) + alt + 4 }); continue; }
-    const n = 3 + Math.floor(rnd() * 4), arc = 1 + rnd() * 3;
-    for (let i = 0; i < n; i++) {
-      const u = i / (n - 1) - 0.5, xi = x + i * 3.2;
-      out.push({ id: id++, kind: 'lantern', x: xi, y: T.h(xi) + alt + arc * (1 - 4 * u * u) });
-    }
-  }
-  return out.sort((a, b) => a.x - b.x);
-}
-
 function pickups() {
+  const items = sky.items;
   while (next < items.length && items[next].x < r.x - 12) next++;
   for (let i = next; i < items.length && items[i].x < r.x + 12; i++) {
     const it = items[i];
-    if (it.taken) continue;
-    const rad = it.kind === 'ring' ? 3.2 + st.magnet * 0.3 : st.magnet;
-    if (Math.hypot(it.x - r.x, it.y - (r.y + 0.8)) > rad) continue;
+    if (it.taken || !pickup(r, it, st)) continue;
     it.taken = true;
     view.collect(it.id);
-    if (it.kind === 'ring') {
-      got.rings++;
-      const sp = Math.hypot(r.vx, r.vy) || 1, kick = 7;
-      if (r.ground) r.s += Math.sign(r.s || 1) * kick;
-      else { r.vx += (r.vx / sp) * kick; r.vy += (r.vy / sp) * kick; }
-      audio.play('ring'); toast('BOOST!', 'great');
-    } else {
-      got.lanterns++;
-      audio.play('coin');
-    }
+    if (it.kind === 'ring') { got.rings++; audio.play('ring'); eye.trauma += 0.15; }
+    else { got.lanterns++; audio.play('coin'); }
   }
 }
 
@@ -185,6 +160,24 @@ function handle(e) {
       view.fx('launch', e);
       break;
     case 'flip': audio.play('flip'); break;
+    case 'enter': note = 0; audio.play('splash', e.gate ? 1.6 : 0.8); view.fx('enter', e); break;
+    case 'fall': // out of the water: say how much of the climb you got
+      climbed += e.gain;
+      if (e.gain < 3) break;
+      if (!e.full) toast(`CLIMB  +${e.gain.toFixed(0)} m`, 'good'); // (a full one was announced as it happened)
+      view.fx('surface', e);
+      break;
+    case 'full': // the fall has given all it had: time to level off
+      audio.play('perfect'); eye.trauma += 0.12;
+      toast(`FULL CLIMB  +${e.gain.toFixed(0)} m`, 'great');
+      break;
+    case 'board':
+      tick = 0; audio.play('board'); if (e.smooth) audio.play('perfect');
+      toast(e.smooth ? 'SMOOTH!' : 'HOLD ON!', e.smooth ? 'great' : 'good');
+      eye.trauma += 0.35; hitStop(0.06, 0.35, 0.5);
+      view.fx('board', e);
+      break;
+    case 'leave': audio.play('launch', 1); view.fx('launch', e); break;
     case 'land': {
       const hard = e.quality === 'hard';
       audio.play(hard || e.quality === 'sketchy' ? 'hardland' : 'land', Math.max(0.2, Math.min(1.5, e.vn / 10)));
@@ -234,12 +227,14 @@ function updateCamera(dt, v) {
   if (mode === 'run' || mode === 'results') {
     // zoom with speed, and far enough out that the ground below stays in frame (up to the 160 m cap);
     // narrow (portrait) screens zoom out further, or the lip and the landing ahead only show up ~0.4 s before you reach them
-    h = Math.min(160, Math.max(12 + 0.5 * speed + 0.3 * alt, alt / 0.62 + 4) * Math.max(1, 0.8 / aspect()));
-    const L = 0.175 * h * aspect(); // look-ahead ≤ 35% of half the view width
-    lead = Math.max(-L, Math.min(L, v.vx * 0.35));
+    const tall = Math.max(1, 0.8 / aspect());
+    h = Math.min(160 * Math.min(1.5, tall), Math.max(12 + 0.5 * speed + 0.3 * alt, alt / 0.57 + 4) * tall);
+    if (r.ride) h = 52 * tall; // on a dragon: closer in, its whole back in frame
+    const L = 0.23 * h * aspect(); // look-ahead: the rider sits up to 23% left of centre, so the next fall shows early
+    lead = Math.max(-L, Math.min(L, v.vx * 0.5));
     // rider ~37% up from the bottom near the ground; higher up, keep the ground ≥10% above the bottom edge
-    // but never let the rider climb past ~72% (the HUD lives above that)
-    ty = Math.max(v.y - 0.22 * h, Math.min(v.y + 0.125 * h, v.y - alt + 0.4 * h));
+    // but never let the rider climb past ~67% (the HUD and the toasts live above that)
+    ty = Math.max(v.y - 0.17 * h, Math.min(v.y + 0.125 * h, v.y - alt + 0.4 * h));
     if (cineT > 0) { h = 17; lead = 0; ty = v.y + 1.5; } // the reveal: close in, rider a little low (clear of the toasts)
   } else if (mode === 'title') {
     h = 70; lead = 0; ty = 10;
@@ -249,7 +244,7 @@ function updateCamera(dt, v) {
   } else {
     h = 20; lead = Math.min(11, 0.3 * h * aspect()); ty = v.y + 0.125 * h - 2; // parked at the gate, looking down the in-run
   }
-  eye.h += (h - eye.h) * damp(h > eye.h ? 3 : cineT > 0 ? 5 : 1.2, dt);
+  eye.h += (h - eye.h) * damp(h > eye.h ? 3 : cineT > 0 ? 5 : r.ride ? 2.5 : 1.2, dt);
   eye.lead += (lead - eye.lead) * damp(3, dt);
   const tx = mode === 'title' ? 25 : v.x + eye.lead;
   eye.x += (tx - eye.x) * damp(8, dt);
@@ -275,7 +270,7 @@ function mirror() { // the shop's clear window, in screen fractions (null when h
 
 // ------------------------------------------------------------------ main loop
 
-const view_r = { x: 0, y: 0, a: 0, vx: 0, vy: 0, speed: 0, ground: true, tuck: false, boosting: false, glide: false, crashed: false, fuel: 0, t: 0 };
+const view_r = { x: 0, y: 0, a: 0, vx: 0, vy: 0, speed: 0, ground: true, ride: false, swim: 0, fall: -1, water: 1, tuck: false, boosting: false, glide: false, crashed: false, fuel: 0, t: 0 };
 let last = performance.now();
 function frame(now) {
   requestAnimationFrame(frame);
@@ -290,7 +285,7 @@ function frame(now) {
     acc += dt * scale;
     while (acc >= DT && !r.done) {
       prev.x = r.x; prev.y = r.y; prev.a = r.a;
-      step(r, inp, st, T, events);
+      step(r, inp, st, T, events, sky);
       if (mode === 'run') { pickups(); for (const e of events) handle(e); }
       events.length = 0;
       acc -= DT;
@@ -300,7 +295,11 @@ function frame(now) {
     // the jump is scored at touchdown; give the landing a moment to breathe, then show the results
     if (endTimer < 0 && (r.done || (r.jump != null && r.t - r.landT > 2.2))) endTimer = r.done ? 0.9 : 0.2;
     if (endTimer >= 0 && (endTimer -= dt) < 0) finish();
-    if (r.stalled && !wasStalled && r.t - stallT > 2) { toast('STALL', 'bad'); stallT = r.t; }
+    if (r.fall) while (r.gain > 3 * (note + 1)) audio.play('climb', note++); // the fall sings up the scale as you climb it
+    if (r.ride) for (const tLip = (r.ride.x1 - r.x) / Math.max(1, r.s); tick < 3 && tLip < 0.95 - 0.3 * tick; tick++) { // 3, 2, 1, pop
+      audio.play('tick', tick); view.fx('tick', { x: r.ride.x1, y: r.ride.h(r.ride.x1), n: tick });
+    }
+    if (r.stalled && !r.fall && !wasStalled && cineT <= 0 && r.t - stallT > 2) { toast('STALL', 'bad'); stallT = r.t; }
     wasStalled = r.stalled;
 
     const dist = runDist();
@@ -323,16 +322,16 @@ function frame(now) {
   da -= Math.PI * 2 * Math.round(da / (Math.PI * 2));
   Object.assign(view_r, {
     x: prev.x + (r.x - prev.x) * k, y: prev.y + (r.y - prev.y) * k, a: prev.a + da * k,
-    vx: r.vx, vy: r.vy, speed: Math.hypot(r.vx, r.vy), ground: r.ground, tuck: r.tuck,
+    vx: r.vx, vy: r.vy, speed: Math.hypot(r.vx, r.vy), ground: r.ground, tuck: r.tuck, ride: !!r.ride, swim: mode === 'run' ? r.swim : 0, fall: r.fall ? r.fall.i : -1, water: r.fall ? Math.max(0, r.left / r.fall.pays) : 1,
     boosting: r.boosting && mode === 'run', glide: r.glide, crashed: r.crashed, fuel: st.fuel ? r.fuel / st.fuel : 0, t: r.t,
   });
   updateCamera(dt, view_r);
   view.frame(dt, view_r, cam);
-  audio.frame(dt, { running: mode === 'run', speed: view_r.speed, ground: r.ground, air: !r.ground, tuck: r.tuck,
+  audio.frame(dt, { running: mode === 'run', speed: view_r.speed, ground: r.ground && !r.ride, air: !r.ground || !!r.ride, ride: !!r.ride, swim: view_r.swim, tuck: r.tuck,
     boosting: view_r.boosting, crashed: r.crashed, alt: Math.max(0, r.y - T.h(r.x)), rain: lk.rain });
 }
 requestAnimationFrame(frame);
 addEventListener('resize', () => view.resize());
 
 // test hook (read-only use from automated playtests)
-window.__game = { get r() { return r; }, get mode() { return mode; }, get save() { return save; }, T, inp, cam };
+window.__game = { get r() { return r; }, get mode() { return mode; }, get save() { return save; }, get sky() { return sky; }, T, inp, cam };

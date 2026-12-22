@@ -111,7 +111,8 @@ const MARKUP = `
       <p class="kicker">Earnings</p>
       <ul class="lines" id="r-lines"></ul>
       <p class="total"><span>Total</span><b id="r-total">¥0</b></p>
-      <button class="primary" data-act="continue">Continue <kbd>Space</kbd></button>
+      <p class="teaser" id="r-teaser"></p>
+      <div class="go"><button class="btn toshop" id="r-shop" data-act="shop">Shop</button><button class="primary" data-act="continue"><span id="r-go">Continue</span> <kbd>Space</kbd></button></div>
     </div>
   </div>
 </section>
@@ -153,7 +154,8 @@ const ACT = {
   launch: () => h.onLaunch(),
   buy: el => h.onBuy(el.closest('.card').dataset.id),
   end: () => h.onEndRun(),
-  continue: () => performance.now() >= readyAt && showScreen('shop'),
+  continue: () => performance.now() >= readyAt && (nextBuy().poor ? h.onLaunch() : showScreen('shop')), // nothing to buy: straight back to the gate
+  shop: () => performance.now() >= readyAt && showScreen('shop'),
   settings: () => {
     syncSettings();
     $('[data-act=reset]').hidden = false;
@@ -194,8 +196,8 @@ export function initUI(handlers) {
     // Space/Enter on a focused button is that button's click, not the screen's primary action.
     if (!esc && (e.key !== ' ' && e.key !== 'Enter' || e.target.closest?.('button'))) return;
     e.preventDefault();
-    if (act === 'launch') e.stopImmediatePropagation(); // the Space that launches must not also fire the booster
-    ACT[act]();
+    if (!esc && (act === 'launch' || act === 'continue')) e.stopImmediatePropagation(); // the Space that launches must not also fire the booster
+    if (esc) ACT.shop(); else ACT[act]();
   }, true);
 
   // Touch mode: coarse primary pointer, or the first real touch (touch laptops).
@@ -312,6 +314,13 @@ function syncSettings() {
   $('[data-act=music]').setAttribute('aria-checked', st.music !== false);
 }
 
+// The cheapest upgrade left: what the results screen dangles, and whether there is anything to go shopping for.
+function nextBuy() {
+  let best = null;
+  for (const t of S.tracks) { const n = t.tiers[(S.save.levels[t.id] ?? 0) + 1]; if (n && (!best || n.price < best.price)) best = n; }
+  return { tier: best, poor: !best || S.save.yen < best.price };
+}
+
 function makeCard(t) {
   const el = document.createElement('article');
   el.className = 'card';
@@ -378,21 +387,27 @@ function renderResults(s) {
   $('#r-record').hidden = !s.newRecord;
   $('.results').classList.toggle('won', !!s.won);
   $('#r-kicker').textContent = S.save ? `Run ${num(S.save.runs)} · distance` : 'Distance';
-  $('#r-best').textContent = s.newRecord ? '' : `Best ${f1(s.best)} m`;
+  $('#r-best').textContent = s.newRecord ? '' : s.short ? `${f1(s.short)} m short of your best` : `Best ${f1(s.best)} m`;
+  $('#r-best').classList.toggle('close', !!s.short);
+  const { tier, poor } = nextBuy();
+  $('#r-teaser').textContent = !tier ? '' : poor ? `${yen(tier.price - S.save.yen)} to go: ${tier.name}` : `You can afford: ${tier.name}`;
+  $('#r-go').textContent = poor ? 'Fly again' : 'Shop';
+  $('#r-shop').hidden = !poor;
   const land = $('#r-landing');
   land.textContent = LANDING[s.landing] ?? '';
   land.dataset.q = LANDING[s.landing] ? s.landing : '';
   const d = $('#r-dist');
   d._n = 0;
   count(d, +s.dist || 0, f1, 1100);
+  // three facts about the flight, then the three most telling things that happened in it
+  const did = [['Falls climbed', s.climbed, ' m'], ['Dragons', s.rides, ''], ['Flips', s.flips, ''], ['Lanterns', s.lanterns, ''], ['Rings', s.rings, '']];
+  const shown = [...did.filter(([, v]) => v > 0), ...did.filter(([, v]) => !(v > 0)).reverse()].slice(0, 3);
   // Stat values are our own formatted numbers, so innerHTML is safe here.
   $('#r-stats').innerHTML = [
     ['Airtime', f1(s.airtime) + ' s'],
     ['Max altitude', num(s.maxAlt) + ' m'],
     ['Top speed', num(s.maxSpeed * 3.6) + ' km/h'],
-    ['Flips', num(s.flips)],
-    ['Lanterns', num(s.lanterns)],
-    ['Rings', num(s.rings)],
+    ...shown.map(([k, v, unit]) => [k, num(v) + unit]),
   ].map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('');
   $('#r-lines').replaceChildren(...lines.map((l, i) => {
     const li = document.createElement('li');

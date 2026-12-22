@@ -7,7 +7,7 @@ export const GOAL = 3333; // m — Tokyo Tower. Reaching it wins; runs continue 
 export const TRACKS = [
   { id: 'gate', name: 'Start Gate', kanji: '門', tiers: [
     { name: 'Fire Escape', perk: 'Start 20 m up', desc: 'Out the back of the office. Technically a lunch break.', price: 0, h: 20 },
-    { name: 'Shrine Steps', perk: 'Start 24 m up', desc: 'Toss a coin, clap twice, jump.', price: 150, h: 24 },
+    { name: 'Shrine Steps', perk: 'Start 24 m up', desc: 'Toss a coin, clap twice, jump.', price: 200, h: 24 },
     { name: 'Vermilion Torii', perk: 'Start 33 m up', desc: 'From up here, the office looks very small.', price: 500, h: 33 },
     { name: 'Thousand Gates', perk: 'Start 43 m up', desc: 'Each one a company’s prayer for a good quarter.', price: 1500, h: 43 },
     { name: 'Waterfall Shrine', perk: 'Start 54 m up', desc: 'The koi in the pool all face the falls.', price: 4000, h: 54 },
@@ -23,18 +23,18 @@ export const TRACKS = [
   ] },
   { id: 'booster', name: 'Booster', kanji: '火', tiers: [
     { name: 'Gravity', perk: 'No thrust', desc: 'Included free. Always on. Wrong direction.', price: 0, thrust: 0, fuel: 0 },
-    { name: 'Hanabi Rockets', perk: '1.2 g for 1.5 s', desc: 'Label says light and retreat. You’re halfway there.', price: 300, thrust: 12, fuel: 1.5 },
-    { name: 'Nitro Tank', perk: '1.6 g for 2.5 s', desc: 'Out of a very small, very loud car.', price: 1200, thrust: 16, fuel: 2.5 },
-    { name: 'Satellite Thruster', perk: '2.0 g for 3.5 s', desc: 'Akihabara back room, no receipt. Hums in B-flat.', price: 4000, thrust: 20, fuel: 3.5 },
-    { name: 'Flaming Pearl', perk: '2.4 g for 4.5 s', desc: 'Always just ahead, like a promotion. You chase it anyway.', price: 10000, thrust: 24, fuel: 4.5 },
+    { name: 'Hanabi Rockets', perk: '1.2 g for 1.2 s', desc: 'Label says light and retreat. You’re halfway there.', price: 300, thrust: 12, fuel: 1.2 },
+    { name: 'Nitro Tank', perk: '1.6 g for 1.7 s', desc: 'Out of a very small, very loud car.', price: 1200, thrust: 16, fuel: 1.7 },
+    { name: 'Satellite Thruster', perk: '2.0 g for 2.1 s', desc: 'Akihabara back room, no receipt. Hums in B-flat.', price: 4000, thrust: 20, fuel: 2.1 },
+    { name: 'Flaming Pearl', perk: '2.4 g for 2.5 s', desc: 'Always just ahead, like a promotion. You chase it anyway.', price: 10000, thrust: 24, fuel: 2.5 },
   ] },
   { id: 'glider', name: 'Glider', kanji: '翼', tiers: [
     { name: 'Suit Jacket', perk: 'Falls like a rock', desc: 'Holding it open does nothing. You’ve checked.', price: 0, area: 0 },
-    { name: 'Paper Umbrella', perk: 'Floaty, draggy', desc: 'Left on the Yamanote Line. Nobody came back for it.', price: 200, area: 8, cla: 3, stall: 0.5, cd0: 0.1, k: 0.25, body: 0.8 },
+    { name: 'Paper Umbrella', perk: 'Floaty, draggy', desc: 'Left on the Yamanote Line. Nobody came back for it.', price: 140, area: 8, cla: 3, stall: 0.5, cd0: 0.1, k: 0.25, body: 0.8 },
     { name: 'Koinobori', perk: 'Real lift', desc: 'Your childhood carp streamer. It still pulls upstream.', price: 800, area: 6.5, cla: 3.6, stall: 0.45, cd0: 0.04, k: 0.14, body: 0.6 },
-    { name: 'Neon Glider', perk: 'Long, stable glides', desc: 'Lit with LEDs from a closed-down pachinko parlour.', price: 2500, area: 3.5, cla: 4, stall: 0.4, cd0: 0.035, k: 0.08, body: 0.35 },
-    { name: 'Bespoke Wingsuit', perk: 'Fast and slippery', desc: 'Ginza tailoring, fins at no extra charge. Dive to fly.', price: 7000, area: 0.95, cla: 4.2, stall: 0.38, cd0: 0.03, k: 0.07, body: 0.14 },
-    { name: 'Just You', perk: 'Best glide there is', desc: 'The dragons never needed wings either.', price: 15000, kanji: '龍', area: 1.0, cla: 4.4, stall: 0.4, cd0: 0.024, k: 0.05, body: 0.1 },
+    { name: 'Neon Glider', perk: 'Long, stable glides', desc: 'Lit with LEDs from a closed-down pachinko parlour.', price: 2500, area: 3.5, cla: 4, stall: 0.4, cd0: 0.045, k: 0.095, body: 0.35 },
+    { name: 'Bespoke Wingsuit', perk: 'Fast and slippery', desc: 'Ginza tailoring, fins at no extra charge. Dive to fly.', price: 7000, area: 1.3, cla: 5, stall: 0.4, cd0: 0.03, k: 0.07, body: 0.14 },
+    { name: 'Just You', perk: 'Best glide there is', desc: 'The dragons never needed wings either.', price: 15000, kanji: '龍', area: 1.5, cla: 5.2, stall: 0.42, cd0: 0.024, k: 0.055, body: 0.1 },
   ] },
   { id: 'cat', name: 'Lucky Cat', kanji: '猫', tiers: [
     { name: 'Stray Cat', perk: '¥ ×1', desc: 'Watches from the wall. Doesn’t wave.', price: 0, mult: 1 },

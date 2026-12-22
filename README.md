@@ -1,8 +1,9 @@
 # Tokyo Flyer 東京フライヤー
 
 A neon night-time launch game in Three.js. Slide down a rain-slick in-run under the cherry blossoms, leap off
-the kicker, and fly as far as you can over Tokyo while dragons drift across the sky. Every run earns yen; spend
-it on better rides, higher start gates, boosters, gliders and charms, then go again. Distance is scored like ski
+the kicker, and fly as far as you can over Tokyo. Swim up the falls of rain that rise from the streets, land on the
+backs of dragons and leap off their heads. Every run earns yen; spend it on better rides, higher start gates, boosters,
+gliders and charms, then go again. Distance is scored like ski
 jumping — where you first touch down past the lip — and a jump that reaches Tokyo Tower at 3,333 m wins.
 
 ![Tokyo Flyer](docs/screenshot.jpg)
@@ -20,6 +21,14 @@ Tips: tuck all the way down the in-run and tap ↑ in the last instant before th
 sign by the lip counts you in: its arrows fill as you close in, and it flashes when it's time to press.
 Land parallel to the slope (let go of the keys near the ground and the rider eases into it). With a glider, keep the nose a little above your direction of
 travel — too high and it stalls, dive to pick up speed, pull up to trade it for height.
+
+In the sky:
+
+- **Rising falls.** Hold ↑ inside one to swim up it. Come in low and fast, with room to climb the whole of it; let go when
+  it's spent. Each fall carries you once per run, and drifting straight through one does nothing.
+- **Dragons.** One climbs out of a fall ahead of you every so often. Come down onto its back, tuck, and pop ↑ off its head
+  just as you would off the lip.
+- **Lanterns** trace a good line and top up the booster a little; **rings** are a kick of speed at the foot of a fall.
 
 ## Run it
 
@@ -51,13 +60,20 @@ npm ci && npm run deploy   # copies index.html, style.css, src and vendor to dis
   thrust along the body.
 - Gliders: lift `CL = cla·α` up to stall, induced drag, stall break. Lift is applied as a rotation of the
   velocity vector, so no pitch-pumping trick can create energy (asserted in the tests).
+- Rising falls (`src/sky.js`): a push of 2.2 g on a rider who holds ↑, paid out per metre climbed up to a fixed allowance
+  per fall per run. The energy in a sky is therefore finite and known in advance (also asserted), so every flight ends.
+- Dragons are smooth tracks `y(x)` ridden like the in-run. They're boarded from above, once each, and touching one doesn't
+  count as landing.
+- The sky is seeded by the run number: every run differs, and the tests fly the same skies the game does.
 - Touchdown is found by bisection; landings are judged by body-vs-slope angle and impact speed into the
   ground (butter, clean, sketchy, hard, wipeout). Butter landings and landed flips give a speed kick.
 
 ```sh
-node test/sim.mjs            # physics self-checks + distance per loadout
-node test/sim.mjs progress   # simulated playthrough with a bot pilot
+node test/sim.mjs            # physics + sky self-checks, distance per loadout in still air and in real skies
+node test/sim.mjs progress   # simulated playthroughs by a clumsy and a decent bot pilot
 ```
+
+[docs/design.md](docs/design.md) explains why the sky works the way it does.
 
 ## The Dragon Gate (spoilers)
 
@@ -78,9 +94,13 @@ is a tired office worker taking the leap. He never learns what is happening to h
 - `weather()`: cherry-blossom petals give way to rain, then a thunderstorm; dragons bring the rain.
 - One sky dragon wears the koi's colours (white, red patches, gold). It turns up more, comes closer and lingers as
   progress grows.
+- The falls are the legend's waterfall, and climbing them is the game. The last and greatest stands at the foot of Tokyo
+  Tower, falling upward in gold through a colossal torii marked 龍門.
+- The dragon that carries you wears the koi's colours too, and while it's with you the sky one is gone.
 - The first flight past Tokyo Tower is the reveal: lightning, his glasses fly off, and a kohaku dragon (built by the
   same code as the sky dragons, following the path his tie traced) unfurls in his place while the other dragons
-  come to escort it. The koi-coloured one is never seen in the sky again. Every run after is flown as a dragon.
+  come to escort it. The koi-coloured one is never seen in the sky again, and the dragons that carry
+  you from then on are blue. Every run after is flown as a dragon.
 - Resetting progress after that leaves your dragon up in the sky for the next salaryman.
 
 ## Credits

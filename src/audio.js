@@ -7,7 +7,7 @@ const BPM = 96, S16 = 15 / BPM, BAR = 16 * S16; // 16th-note grid, 2.5 s bars
 
 let ctx = null, master, sfx, amb, mus, duck, arps, airG, padL, padR, noiseBuf, L;
 let muted = false, musicOn = true, voices = 0, lastFrame = 0, nextT = 0, step = 0;
-let coinT = 0, coinN = 0, boosting = false, airUntil = 0;
+let coinT = 0, coinN = 0, boosting = false, airUntil = 0, rideUntil = 0;
 
 const mtof = m => 440 * 2 ** ((m - 69) / 12);
 const pent = k => 65 + 12 * Math.floor(k / 5) + [0, 2, 4, 7, 9][k % 5]; // F G A C D, from F4
@@ -152,7 +152,7 @@ const snare = (t, v) => {
 const hat = (t, v, open) => hiss(t, v, 0.001, open ? 0.35 : 0.05, { type: 'highpass', f: 7500, q: 0, dest: mus });
 const tom = (t, f) => tone(t, f, 0.35, 0.35, { f1: f * 0.6, gt: 0.25, dest: mus });
 
-// ---------- sound effects: (t, k) with k = intensity 0..2 ----------
+// ---------- sound effects: (t, k) with k = intensity 0..2 (climb: a note index) ----------
 
 const SFX = {
   click: t => tone(t, 1600, 0.3, 0.05, { type: 'triangle', f1: 1000, gt: 0.03 }),
@@ -219,6 +219,17 @@ const SFX = {
     [89, 93, 96, 101, 105].forEach((m, j) => bell(t + 0.3 + j * 0.05, mtof(m), 0.05, 1.2));
     thump(t + 0.3, 110, 0.4, 0.4);
   },
+  splash: (t, k) => { hiss(t, 0.34 * k, 0.05, 0.5, { f: 500, f1: 2600, f2: 1100, q: 0.7 }); splash(t, 0.22 * k, 5, 2200); }, // into a rising fall
+  climb: (t, k) => { // one note per few metres climbed: a good swoop is a long run up the scale (k: which note)
+    const m = pent(5 + Math.min(k, 11));
+    bell(t, mtof(m), 0.1, 0.5, { r: 2, i: 1.1 }); pluck(t, m, 0.07, sfx, 1.4);
+  },
+  board: t => { // a dragon takes your weight: temple gong, a low surge, a rising fourth
+    bell(t, mtof(41), 0.26, 3, { r: 1.41, i: 2 }); thump(t, 80, 0.5, 0.5);
+    hiss(t, 0.3, 0.15, 0.8, { f: 300, f1: 1800, f2: 500, q: 1 });
+    [65, 70, 77].forEach((m, j) => brass(t + 0.08 + j * 0.09, m, 0.05, j === 2 ? 0.7 : 0.1));
+  },
+  tick: (t, k) => { thump(t, 150 + 45 * k, 0.5, 0.18); bell(t, mtof([72, 77, 84][k]), 0.1, 0.4, { r: 2, i: 1 }); }, // three to its head, then pop
   whoosh: (t, k) => hiss(t, 0.52 * k, 0.12, 0.35, { f: 400, f1: 1800, f2: 500, q: 1 }),
   win: t => {
     [72, 74, 77].forEach((m, j) => brass(t + j * 0.14, m, 0.07, 0.1));
@@ -284,6 +295,10 @@ function schedule(i, t) {
   const n = MEL[bar % 8][s];
   if (n !== '.' && B) pluck(t, pent(+n), 0.18, arps, 1.3);
   else if (n !== '.' && lead) bell(t, mtof(pent(+n) + 12), 0.04, 1, { dest: arps }); // music-box answer
+  if (t < rideUntil) { // riding a dragon: the hook comes in whatever the bar, over a taiko roll
+    if (n !== '.' && !B) pluck(t, pent(+n), 0.2, arps, 1.4);
+    if (s % 4 === 0 || s % 16 === 14) tom(t, s % 8 === 0 ? 82 : 110);
+  }
   if (t < airUntil) pluck(t, chord[(s + (s >> 2)) % 4] + 24, 0.09, airG, 1.6); // flight sparkle layer
 }
 
@@ -316,7 +331,9 @@ function layers(s) {
   glide(L.flutAmt.gain, b ? 0.16 : 0, b ? 0.03 : 0.1);
   if (air) airUntil = ctx.currentTime + 3;
   glide(airG.gain, air ? clamp(0.4 + (+s.alt || 0) / 80, 0.4, 1) : 0, 0.8);
-  glide(L.rain.gain, s ? 0.09 * clamp(+s.rain || 0, 0, 1) : 0, 0.6);
+  if (run && s.ride) rideUntil = ctx.currentTime + 1.5;
+  const swim = run ? clamp(+s.swim || 0, 0, 1) : 0; // rushing water while climbing a fall
+  glide(L.rain.gain, (s ? 0.09 * clamp(+s.rain || 0, 0, 1) : 0) + 0.2 * swim, swim > 0.05 ? 0.08 : 0.4);
 }
 
 // ---------- graph ----------
@@ -400,7 +417,7 @@ function frame(dt, s) {
 
 function play(name, k = 1, delay = 0) {
   if (!ctx || muted || !SFX[name]) return;
-  SFX[name](ctx.currentTime + Math.max(0, +delay || 0), clamp(+k || 0, 0, 2));
+  SFX[name](ctx.currentTime + Math.max(0, +delay || 0), clamp(+k || 0, 0, name === 'climb' ? 20 : 2));
 }
 
 function setMuted(b) {

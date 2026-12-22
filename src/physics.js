@@ -1,6 +1,8 @@
-// Rider physics: a point mass with an orientation, riding a height-field y = h(x).
+// Rider physics: a point mass with an orientation, riding a height-field y = h(x) and the sky above it (sky.js).
 // Pure JS (no DOM / three.js) so test/sim.mjs can run the exact same code in Node.
 // Units: meters, seconds, radians. +x is downhill/forward, +y is up, angle 0 faces +x, CCW = nose up.
+
+import { water } from './sky.js';
 
 export const G = 9.81;       // m/s²
 export const RHO = 1.25;     // kg/m³, cold night air
@@ -74,6 +76,9 @@ export function newRider(T, st) {
     t: 0, launched: false, lipT: -1, popped: false, rot: 0, still: 0, stuck: 0, gd: 0, airT: 0, latch: 0, stalled: false,
     maxX: 0, maxAlt: 0, maxSpeed: 0, airtime: 0, flips: 0, landing: null,
     jump: null, landT: 0, // the score: where the first touchdown past the lip happened (ski-jump style)
+    lip: T,               // the lip we're heading for or just left: the kicker's, then each dragon's head
+    ride: null, rides: 0, rode: {}, spent: {}, pace: 0, boardT: 0, // the dragon whose back we're on (sky.js), how many we've ridden, and how fast this one is going
+    fall: null, swim: 0, left: 0, gain: 0, // the rising fall we're in, how hard it pushes (0..1), metres it still pays for, energy it gave (m of height)
   };
 }
 
@@ -88,12 +93,16 @@ function liftCoef(al, g) {
 
 const POP = 4.2, POP_PERFECT = 1.8, PERFECT_T = 0.12, COYOTE = 0.18; // pop speeds m/s, timing windows s
 const MAX_LIFT = 6 * G;
+export const SWIM = 2.2 * G;             // push of a rising fall on a rider swimming up it (sky.js)
+const CLIMB_A = 1;                // the attitude a swimmer settles at, rad
+const RING = 7, EMBER = 0.05;     // speed from a boost ring, m/s; booster time from a lantern, s
+const RIDE_GRIP = 1.4;            // how fast a dragon brings a slower rider up to its own speed, 1/s (it keeps pace with a faster one)
 // landing: body-vs-slope window (deg) grows with sled + charm; impact speed into the snow (m/s) decides hard/wipeout
 const WINDOW = 14, BUTTER_VN = 5, SOLID_VN = 12.5, WIPEOUT_VN = 19;
 
 // One fixed step. inp = {up, down, boost, jump}; `jump` is an edge flag the caller sets on key-down and
-// this consumes. st = loadoutStats(). Pushes {type, ...} events into ev.
-export function step(r, inp, st, T, ev) {
+// this consumes. st = loadoutStats(). Pushes {type, ...} events into ev. sky = makeSky(), or null for still, empty air.
+export function step(r, inp, st, T, ev, sky = null) {
   if (r.done) return;
   const dt = DT;
   r.t += dt;
@@ -105,21 +114,23 @@ export function step(r, inp, st, T, ev) {
   if (r.boosting) { r.fuel = Math.max(0, r.fuel - dt); }
 
   if (r.ground) {
-    if (jump && !r.crashed) pop(r, T, ev);
-    else stepGround(r, inp, st, T, ev, dt);
+    // (a tap meant for steering just before touching a dragon's back must not hop straight off it again)
+    if (jump && !r.crashed && !(r.ride && r.t - r.boardT < 0.35)) pop(r, T, ev);
+    else stepGround(r, inp, st, T, ev, dt, sky);
   } else {
     if (jump && !r.popped && r.lipT >= 0 && r.t - r.lipT <= COYOTE) {
       pop(r, T, ev, true);
       if (inp.up) r.latch |= 1; // the late ↑ was the pop: like a pop on the snow, it must not also pitch the nose up
     }
-    stepAir(r, inp, st, T, ev, dt);
+    stepAir(r, inp, st, T, ev, dt, sky);
   }
 
+  if (r.ground && r.fall) leaveFall(r, ev); // landed, or boarded a dragon, in the water
   if (!r.launched && r.x >= 0) markLaunch(r, ev);
   const speed = Math.hypot(r.vx, r.vy);
   if (r.x > r.maxX) r.maxX = r.x;
   if (speed > r.maxSpeed) r.maxSpeed = speed;
-  if (!r.ground) {
+  if (!r.ground || r.ride) {
     if (r.launched) r.airtime += dt;
     const alt = r.y - T.h(r.x);
     if (alt > r.maxAlt) r.maxAlt = alt;
@@ -127,21 +138,22 @@ export function step(r, inp, st, T, ev) {
   // run ends once we've been (nearly) stationary on the snow for a moment, or stopped gaining ground
   r.still = r.ground && Math.abs(r.s) < 0.3 ? r.still + dt : 0;
   r.stuck = r.ground && r.launched && r.x < r.maxX - 0.01 ? r.stuck + dt : 0;
-  if (r.still > (r.x < 0 ? 1.5 : 0.5) || r.stuck > 2 || r.t > 300) { r.done = true; ev.push({ type: 'stop', x: r.x, y: r.y }); }
+  if (r.still > (r.x < 0 ? 1.5 : 0.5) || r.stuck > 2 || r.t > 900) { r.done = true; ev.push({ type: 'stop', x: r.x, y: r.y }); }
 }
 
 function pop(r, T, ev, coyote = false) {
   // timing is judged in time-to-lip so the window feels the same at every speed
-  const tLip = coyote ? 0 : r.x < 0 ? -r.x / Math.max(1, r.s) : Infinity;
-  const perfect = !r.launched && !coyote && tLip <= PERFECT_T;
-  const a = coyote ? T.kick : Math.atan(T.slope(r.x));
+  const lip = r.lip, tLip = coyote ? 0 : r.ground && r.x < lip.lipX ? (lip.lipX - r.x) / Math.max(1, r.s) : Infinity;
+  const perfect = !coyote && tLip <= PERFECT_T;
+  const a = coyote ? lip.kick : Math.atan((r.ride ?? T).at(r.x).d1);
   const p = coyote ? POP * 0.7 : POP + (perfect ? POP_PERFECT : 0);
   if (!coyote) { r.vx = r.s * Math.cos(a); r.vy = r.s * Math.sin(a); }
   r.vx -= Math.sin(a) * p; r.vy += Math.cos(a) * p;
   if (perfect) { r.vx *= 1.03; r.vy *= 1.03; }
   r.popped = true; r.ground = false; r.w = 0; r.rot = 0; r.airT = 0;
-  const early = !r.launched && !perfect && !coyote && tLip < 0.6;
-  ev.push({ type: 'pop', x: r.x, y: r.y, perfect, early, late: coyote });
+  const early = !perfect && !coyote && tLip < 0.6;
+  ev.push({ type: 'pop', x: r.x, y: r.y, perfect, early, late: coyote, ride: !!r.ride });
+  r.ride = null;
   markLaunch(r, ev);
 }
 
@@ -151,7 +163,8 @@ function markLaunch(r, ev) {
   ev.push({ type: 'launch', x: r.x, y: r.y, speed: Math.hypot(r.vx, r.vy) });
 }
 
-function stepGround(r, inp, st, T, ev, dt) {
+function stepGround(r, inp, st, T, ev, dt, sky) {
+  if (r.ride) return stepRide(r, inp, st, ev, dt);
   const e = T.at(r.x);
   const c = 1 / Math.sqrt(1 + e.d1 * e.d1), sn = e.d1 * c;   // unit tangent (c, sn)
   const kappa = e.d2 * c * c * c;                            // signed curvature (+ = valley)
@@ -159,7 +172,7 @@ function stepGround(r, inp, st, T, ev, dt) {
 
   if (N < -0.5 && !r.crashed) { // crest too sharp for this speed: we fly
     r.vx = r.s * c; r.vy = r.s * sn; r.ground = false; r.popped = false; r.rot = 0; r.w = r.s * kappa; r.airT = 0;
-    return stepAir(r, inp, st, T, ev, dt);
+    return stepAir(r, inp, st, T, ev, dt, sky);
   }
 
   r.tuck = !!inp.down && !r.crashed;
@@ -190,7 +203,26 @@ function stepGround(r, inp, st, T, ev, dt) {
   r.glide = r.stalled = false;
 }
 
-function stepAir(r, inp, st, T, ev, dt) {
+// On a dragon's back: its scales grip, so we never fly off a crest, and it carries a slow rider up to its own speed.
+// Gravity still works along the slope, a tuck still cuts the drag, and its rearing head is a second kicker.
+function stepRide(r, inp, st, ev, dt) {
+  const D = r.ride, e = D.at(r.x), c = 1 / Math.sqrt(1 + e.d1 * e.d1), sn = e.d1 * c;
+  r.tuck = !!inp.down;
+  r.s += (-0.35 * G * sn - ((0.5 * RHO * st.cda * (r.tuck ? 0.55 : 1)) / M) * r.s * r.s + Math.max(0, r.pace - r.s) * RIDE_GRIP + (r.boosting ? st.thrust : 0)) * dt;
+  r.x += r.s * c * dt;
+  r.glide = r.stalled = false;
+  const off = r.x >= D.x1;
+  if (off) r.x = D.x1;
+  const e2 = D.at(r.x), c2 = 1 / Math.sqrt(1 + e2.d1 * e2.d1);
+  r.y = e2.h; r.a = Math.atan(e2.d1); r.w = r.s * e.d2 * c * c * c;
+  r.vx = r.s * c2; r.vy = r.s * e2.d1 * c2;
+  if (off) {
+    r.ground = false; r.ride = null; r.popped = false; r.rot = 0; r.w = 0; r.lipT = r.t; r.airT = 0;
+    ev.push({ type: 'leave', x: r.x, y: r.y, speed: r.s });
+  }
+}
+
+function stepAir(r, inp, st, T, ev, dt, sky) {
   const g = r.crashed || !r.launched ? null : st.glider;
   r.glide = !!g;
   r.tuck = false;
@@ -204,8 +236,9 @@ function stepAir(r, inp, st, T, ev, dt) {
   // settles onto where the nose points. Flips spin fast; a glider turns slower and can't be pulled past
   // stall (at the limit the nose tracks the flight path, so holding ↑ is the tightest pull-up, a loop
   // if fast enough). If the wing stalls anyway (too slow for the attitude held) the nose drops.
+  const up = inp.up && !(r.latch & 1);
   if (!r.crashed) {
-    const dir = (inp.up && !(r.latch & 1) ? 1 : 0) - (inp.down && !(r.latch & 2) ? 1 : 0);
+    const dir = (up ? 1 : 0) - (inp.down && !(r.latch & 2) ? 1 : 0);
     // 120/270 °/s; spool-up τ 120/60 ms; on release a flip stops within ~25 ms so taps are precise
     let tw = dir * (g ? 2.1 : 4.7), k = dir ? (g ? 8.3 : 16.7) : g ? 12.5 : 40;
     if (g) {
@@ -215,6 +248,8 @@ function stepAir(r, inp, st, T, ev, dt) {
       else if (!dir && Math.abs(al) > g.stall) tw = r.gd - 3 * (al - Math.sign(al) * g.stall * 0.9);
       else if (!dir && gam < -0.6) tw = Math.max(tw, Math.min(0.8, (-0.6 - gam) * 2)); // ease out of steep dives
     }
+    // in a rising fall ↑ means swim: the water holds the nose at a climb instead of letting it loop
+    if (up && r.swim > 0.3 && Math.abs(wrap(r.a)) < 2) tw = Math.min(tw, Math.max(-2, (CLIMB_A - wrap(r.a)) * 6));
     // landing assist: hands off, under ~0.45 s from the snow and roughly lined up → ease onto the slope angle
     if (!dir && r.launched) {
       const e = T.at(r.x), off = wrap(Math.atan(e.d1) - r.a);
@@ -236,8 +271,10 @@ function stepAir(r, inp, st, T, ev, dt) {
     lift = Math.max(-MAX_LIFT, Math.min(MAX_LIFT, q * g.area * cl));
     cdA += g.area * (g.cd0 + g.k * cl * cl + (Math.abs(al) > g.stall ? 1.1 * sa * sa : 0));
   }
+  cdA *= 1 - 0.95 * r.swim; // the water carries a swimmer: the hard pull that would bleed speed in open air is free in here
   let ax = 0, ay = -G;
   if (sp > 0.01) { ax -= (q * cdA * r.vx) / sp; ay -= (q * cdA * r.vy) / sp; }
+  ay += swim(r, sky, up, dt, ev);
   if (r.boosting) { ax += st.thrust * Math.cos(r.a); ay += st.thrust * Math.sin(r.a); }
 
   const x0 = r.x, y0 = r.y, vx0 = r.vx, vy0 = r.vy;
@@ -248,6 +285,11 @@ function stepAir(r, inp, st, T, ev, dt) {
   // trapezoid position update: exact for constant acceleration (plain semi-implicit Euler over-drops by
   // g·dt²/2, which made crest take-offs immediately re-touch the snow)
   r.x += 0.5 * (vx0 + r.vx) * dt; r.y += 0.5 * (vy0 + r.vy) * dt;
+
+  if (sky && r.launched && !r.crashed) for (const D of sky.rides) { // come down onto a dragon's back
+    if (r.rode[D.x0] || r.x <= D.x0 || r.x >= D.x1 - 20 || r.y >= D.h(r.x) || y0 < D.h(x0) - 1e-6) continue;
+    return board(r, D, ev);
+  }
 
   const before = Math.floor(Math.abs(r.rot - r.w * dt) / TAU), after = Math.floor(Math.abs(r.rot) / TAU);
   if (after > before) ev.push({ type: 'flip', x: r.x, y: r.y, n: after });
@@ -265,6 +307,50 @@ function stepAir(r, inp, st, T, ev, dt) {
   const xEnd = r.x;
   r.x = x0 + (r.x - x0) * lo;
   touchDown(r, st, T, ev, xEnd);
+}
+
+// 滝登り. In a rising fall the water pushes up whoever swims (holds ↑), for f.pays metres of climb, once
+// per run: what's left is remembered (r.spent), so bobbing in and out of one fall earns nothing more than a single climb.
+// All the energy in the sky is therefore finite, and every flight ends.
+function swim(r, sky, up, dt, ev) {
+  const f = sky && r.launched && !r.crashed ? sky.fallAt(r.x) : null, k = f ? water(f, r.x, r.y) : 0;
+  if (k <= 0) { if (r.fall) leaveFall(r, ev); return 0; }
+  if (r.fall !== f) {
+    r.fall = f; r.left = r.spent[f.i] ?? f.pays; r.gain = 0;
+    if (r.left > 0) ev.push({ type: 'enter', x: r.x, y: r.y, gate: f.gate });
+  }
+  r.swim = r.left > 0 ? r.swim + ((up ? k : 0) - r.swim) * (1 - Math.exp(-dt * 14)) : 0; // spent is spent: no push for free
+  const climb = r.swim * Math.max(0, r.vy) * dt;
+  if (r.left > 0 && r.left <= climb) ev.push({ type: 'full', x: r.x, y: r.y, gain: r.gain, gate: f.gate });
+  r.left -= climb; r.gain += (climb * SWIM) / G; r.spent[f.i] = r.left;
+  return r.swim * SWIM;
+}
+function leaveFall(r, ev) {
+  ev.push({ type: 'fall', x: r.x, y: r.y, gain: r.gain, full: r.left <= 0, gate: r.fall.gate });
+  r.fall = null; r.swim = 0;
+}
+
+// Lanterns and rings (sky.js): true if the rider touches one. A ring is a kick along the way you're going; a lantern is an
+// ember for the booster, so flying the line pays for the next burn.
+export function pickup(r, it, st) {
+  const rad = it.kind === 'ring' ? 3.2 + st.magnet * 0.3 : st.magnet;
+  if (Math.hypot(it.x - r.x, it.y - (r.y + 0.8)) > rad) return false;
+  if (it.kind === 'lantern') { if (!r.crashed) r.fuel = Math.min(st.fuel, r.fuel + EMBER); }
+  else if (r.ground) r.s += Math.sign(r.s || 1) * RING;
+  else { const k = 1 + RING / (Math.hypot(r.vx, r.vy) || 1); r.vx *= k; r.vy *= k; }
+  return true;
+}
+
+// Landing on a dragon forgives everything: lined up it's a butter landing with a kick, otherwise it costs some speed.
+function board(r, D, ev) {
+  const e = D.at(r.x), c = 1 / Math.sqrt(1 + e.d1 * e.d1), sn = e.d1 * c, slope = Math.atan(e.d1);
+  const vt = r.vx * c + r.vy * sn, vn = r.vx * sn - r.vy * c, off = Math.abs(wrap(r.a - slope)) / RAD;
+  const smooth = off <= 14 && vn <= 9;
+  r.ground = true; r.ride = r.lip = D; r.rides++; r.y = e.h; r.a = slope; r.w = r.rot = 0; r.glide = r.stalled = false;
+  r.s = Math.max(8, vt * (smooth ? 1 : 0.85) + (smooth ? 3 : 0));
+  r.pace = Math.max(D.speed, r.s); r.boardT = r.t; r.rode[D.x0] = true;
+  r.vx = r.s * c; r.vy = r.s * sn;
+  ev.push({ type: 'board', x: r.x, y: r.y, smooth, vn, slope, speed: r.s });
 }
 
 function touchDown(r, st, T, ev, xEnd) {

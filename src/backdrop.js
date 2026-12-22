@@ -762,7 +762,7 @@ export function createBackdrop(scene, camera, hooks = {}) {
 
   // per-frame state lives in object fields (doubles in closure variables get re-boxed on every write)
   const env = { cx: 0, cy: 0, fx: 0, fy: 0, vx: 0, vy: 0, D: 1, th: 1, asp: 1, bufH: 1000, winH: 0, speed: 0, next: 0, time: 0, boltT: 3 };
-  const look = { p: 0, won: false, legacy: 0, petals: .45, rain: 0, storm: 0 }; // rider progress, from setLook()
+  const look = { p: 0, won: false, away: false, legacy: 0, petals: .45, rain: 0, storm: 0 }; // rider progress, from setLook()
   let first = true;
 
   return {
@@ -774,6 +774,10 @@ export function createBackdrop(scene, camera, hooks = {}) {
       snowU.uPetal.value = look.petals; snowU.uRain.value = look.rain;
       sky.material.uniforms.uStorm.value = clouds.material.uniforms.uStorm.value = look.storm;
       if (look.won) dragons[YOU].off();
+    },
+    away(on) { // the rider's colours are out front, in the gameplay plane: the one in the sky is that same dragon
+      look.away = on;
+      if (on && dragons[YOU].on) dragons[YOU].off();
     },
     escort() { // the reveal: the watcher is gone (it's you now) and the others come to fly alongside
       dragons[YOU].off();
@@ -825,7 +829,7 @@ export function createBackdrop(scene, camera, hooks = {}) {
       if (first) { dragons[3].spawn(env, true); env.next = t + 4; for (let s = 0; s < FS; s++) fw.next[s] += t; }
       else if (t >= env.next) {
         // the kohaku one (the rider's colours) turns up more, comes closer and lingers, the further the rider has turned
-        if (!look.won && !dragons[YOU].on && dr() < .15 + .6 * look.p) dragons[YOU].spawn(env, false, { near: look.p, pace: smooth(.6, .95, look.p) });
+        if (!look.won && !look.away && !dragons[YOU].on && dr() < .15 + .6 * look.p) dragons[YOU].spawn(env, false, { near: look.p, pace: smooth(.6, .95, look.p) });
         else for (let i = 0, j = Math.floor(dr() * dragons.length); i < dragons.length; i++) {
           const k = (i + j) % dragons.length, d = dragons[k];
           if (d.on || k === YOU || (k === LEGACY && !look.legacy)) continue;

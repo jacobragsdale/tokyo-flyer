@@ -1,6 +1,6 @@
 // Tokyo Flyer renderer: bloom pipeline, camera, streamed terrain, in-run / kicker / start torii / lamps,
-// distance boards, BEST / milestone beams, GOAL board, Tokyo Tower, lanterns + boost rings, GPU particles, trail, speed lines,
-// and the rider's dragon form once they've earned it. Rider art lives in rider.js; sky, city, dragons, lightning and
+// distance boards, BEST / milestone beams, GOAL board, Tokyo Tower and the Dragon Gate, rising falls, the dragons that can
+// be ridden, lanterns + boost rings, GPU particles, trail, speed lines, and the rider's dragon form once they've earned it. Rider art lives in rider.js; sky, city, dragons, lightning and
 // weather come from backdrop.js.
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
@@ -9,12 +9,15 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { createBackdrop, Dragon, dragonMesh, PLAYER_DRAGON } from './backdrop.js';
 import { GOAL } from './items.js';
+import { GATE_X } from './sky.js';
 import { TN, C, neon, U, PREMUL, TUBE, Art, vecMaterial, ribbonMaterial, Ribbon, arc, rrect, createRider } from './rider.js';
 
+const smooth = (a, b, x) => { const t = Math.min(Math.max((x - a) / (b - a), 0), 1); return t * t * (3 - 2 * t); };
 const K = 2 * Math.tan(THREE.MathUtils.degToRad(20)); // visible height at z = 0 per metre of camera distance
 const BLOOM = 0.55;
 const GATES = [20, 24, 33, 43, 54, 66];
 const TOWER_X = GOAL + 30, TOWER_Z = -70;
+const RIDE_LEN = 78, RIDE_LEAD = 0.6; // the rideable dragon: body length, m, and how far down its back you land
 
 export function createView(canvas, T, hooks = {}) {
   const phone = matchMedia('(pointer: coarse)').matches;
@@ -165,21 +168,29 @@ export function createView(canvas, T, hooks = {}) {
     W.shape(rrect(lx - 0.38, ly - 0.08, lx + 0.34, ly + 0.1, 0.05), C(TN.bg_highlight), neon(TN.fg, 1.1), 0.012);
     W.line([lx - 0.3, ly - 0.09, lx + 0.28, ly - 0.09], neon(TN.blue6, 3.5), 0.02).dot(lx, ly - 0.12, 0.35, neon(TN.blue5, 0.5));
   }
-  // start gates: torii with numbered plaques (vertex ranges kept so setLoadout can light the current one)
+  // torii: k scales the 3.4 m start-gate design; foot(x) is the ground under each pillar; w = line half-width
+  const torii = (gx, gy, k, foot, R, F, w = 0.014) => {
+    for (const sx of [-1, 1]) {
+      const by = foot(gx + sx * 1.05 * k) - 0.6 * k;
+      W.shape([gx + sx * 1.15 * k, by, gx + sx * 0.95 * k, by, gx + sx * 0.9 * k, gy + 3.0 * k, gx + sx * 1.1 * k, gy + 3.0 * k], F, R, w);
+    }
+    const bar = (b, y0, y1) => W.shape([gx - b * k, gy + y0 * k, gx + b * k, gy + y0 * k, gx + b * k, gy + y1 * k, gx - b * k, gy + y1 * k], F, R, w);
+    bar(1.45, 2.35, 2.5); bar(1.62, 2.9, 3.03);
+    W.shape([-1.72, 3.03, 1.72, 3.03, 1.95, 3.28, 1.95, 3.37, 0, 3.25, -1.95, 3.37, -1.95, 3.28].map((v, i) => v * k + (i % 2 ? gy : gx)), F, R, w * 1.15);
+    W.shape(rrect(gx - 0.26 * k, gy + 2.5 * k, gx + 0.26 * k, gy + 2.9 * k, 0.04 * k), C(TN.bg_dark), neon(TN.yellow, 0.8), w * 0.7);
+  };
+  // start gates, with numbered plaques (vertex ranges kept so setLoadout can light the current one)
   const toriiRange = [];
   for (const h of GATES) {
-    const gx = T.gateX(h), gy = T.h(gx), v0 = W.count, R = neon(TN.red1, 0.85), F = C(TN.red1, 0.16);
+    const gx = T.gateX(h), v0 = W.count;
     W.z = -0.45;
-    for (const sx of [-1, 1]) {
-      const bx = gx + sx * 1.05, by = T.h(bx) - 0.6 - gy;
-      W.shape([gx + sx * 1.15, gy + by, gx + sx * 0.95, gy + by, gx + sx * 0.9, gy + 3.0, gx + sx * 1.1, gy + 3.0], F, R, 0.014);
-    }
-    W.shape([gx - 1.45, gy + 2.35, gx + 1.45, gy + 2.35, gx + 1.45, gy + 2.5, gx - 1.45, gy + 2.5], F, R, 0.014);
-    W.shape([gx - 1.62, gy + 2.9, gx + 1.62, gy + 2.9, gx + 1.62, gy + 3.03, gx - 1.62, gy + 3.03], F, R, 0.014);
-    W.shape([gx - 1.72, gy + 3.03, gx + 1.72, gy + 3.03, gx + 1.95, gy + 3.28, gx + 1.95, gy + 3.37, gx, gy + 3.25, gx - 1.95, gy + 3.37, gx - 1.95, gy + 3.28], F, R, 0.016);
-    W.shape(rrect(gx - 0.26, gy + 2.5, gx + 0.26, gy + 2.9, 0.04), C(TN.bg_dark), neon(TN.yellow, 0.8), 0.01);
+    torii(gx, T.h(gx), 1, x => T.h(x), neon(TN.red1, 0.85), C(TN.red1, 0.16));
     toriiRange.push([v0, W.count]);
   }
+  // the Dragon Gate: a colossal torii astride the last fall, at the foot of Tokyo Tower. Lower than the water: you go over it
+  const DG = { x: GATE_X, y: T.h(GATE_X), k: 42 };
+  W.z = -14;
+  torii(DG.x, DG.y, DG.k, x => Math.min(T.h(x), DG.y) - 6, neon(TN.red1, 0.8), C(TN.red1, 0.13), 0.2);
   // the lip sign's pole, behind the kicker (the board itself is its own mesh, below: its light is animated)
   const SIGN = { x: -4.4, y: T.h(-4.4) + 3.3, z: -1.4, w: 1.1, h: 2.75 };
   W.z = SIGN.z;
@@ -243,7 +254,7 @@ export function createView(canvas, T, hooks = {}) {
     };
     for (const ch of '0123456789.m') put(ch, FONT);
     for (const wd of ['BEST', 'GOAL', 'TOKYO TOWER']) put(wd, FONT);
-    put('東京タワー', JP);
+    put('東京タワー', JP); put('龍門', JP);
     atlasTex.needsUpdate = true;
   }
   const LMAX = 1400;
@@ -313,6 +324,7 @@ export function createView(canvas, T, hooks = {}) {
     lab(GOAL, gy, -1.2, 2, 0, 4.6, 8.2, 2.9, null, GO, 1);
     text('GOAL', GOAL, gy, -1.2, 2, 0, 5.05, 1.25, neon(TN.orange, 1.5));
     text('東京タワー', GOAL, gy, -1.2, 2, 0, 3.8, 0.62, neon(TN.fg, 1.1)); // ≤ ~1.5: brighter text blooms into a blob (thin kana first)
+    text('龍門', DG.x, DG.y, -13.9, 3, 0, 2.7 * DG.k, 0.17 * DG.k, neon(TN.yellow, 0.9));
     if (bestX >= 5) {
       const by = T.h(bestX);
       text('BEST', bestX, by, -0.8, 2, 1.25, 3.3, 0.5, neon(TN.yellow, 1.7));
@@ -439,6 +451,95 @@ export function createView(canvas, T, hooks = {}) {
   ringsFront.instanceMatrix = ringsBack.instanceMatrix;
   ringsBack.count = ringsFront.count = 0;
   let itemMap = new Map();
+
+  // ================================================================ rising falls: columns of rain falling upward (sky.js). The
+  // water thins as the rider uses it up, so the column itself shows how much climb is left.
+  const MAXF = 48, flA = new THREE.InstancedBufferAttribute(new Float32Array(MAXF * 4), 4), flB = new THREE.InstancedBufferAttribute(new Float32Array(MAXF * 4), 4);
+  const fallGeo = new THREE.InstancedBufferGeometry().copy(new THREE.PlaneGeometry(1, 1).translate(0, 0.5, 0));
+  fallGeo.setAttribute('flA', flA).setAttribute('flB', flB); fallGeo.instanceCount = 0;
+  add(new THREE.Mesh(fallGeo, new THREE.ShaderMaterial({
+    ...PREMUL, uniforms: { uTime: U.uTime, uH, uA: { value: neon(TN.blue1, 0.42) }, uB: { value: neon(TN.blue6, 1.15) }, uG: { value: neon(TN.yellow, 0.5) }, uGB: { value: neon(TN.yellow, 1.3) }, uInk: { value: C(TN.bg_dark1) } },
+    vertexShader: `attribute vec4 flA, flB; varying vec2 vP; varying vec4 vF, vK;
+      void main() {
+        vP = vec2(position.x * 2.6 * flA.z, position.y * (flA.w * 1.1 + 40.) - 40.); vF = flA; vK = flB;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(flA.x + vP.x, flA.y + vP.y, -2.5, 1.);
+      }`,
+    fragmentShader: `uniform float uTime, uH; uniform vec3 uA, uB, uG, uGB, uInk; varying vec2 vP; varying vec4 vF, vK;
+      float h11(float p) { p = fract(p * .1031); p *= p + 33.33; return fract(p * (p + p)); }
+      float vn(vec2 p) { vec2 i = floor(p), f = fract(p); f *= f * (3. - 2. * f); float n = i.x + i.y * 57.;
+        return mix(mix(h11(n), h11(n + 1.), f.x), mix(h11(n + 57.), h11(n + 58.), f.x), f.y); }
+      void main() {
+        float hw = vF.z, top = vF.w, y = vP.y, g = y - vK.w * vP.x, zs = max(.55, uH / 45.), full = .25 + .75 * vK.z; // g: height above the sloping street
+        // zs: strands thicken as the camera pulls out
+        float x = vP.x + (1.2 * sin(y * .07 - uTime * 2.1 + vK.x) + .5 * sin(y * .19 - uTime * 3.7)) * smoothstep(0., 30., y);
+        float d = abs(x) / hw, side = smoothstep(1.06, .55, d), fade = 1. - smoothstep(.6, 1.05, y / top);
+        vec3 a = mix(uA, uG, vK.y), b = mix(uB, uGB, vK.y), c = vec3(0.);
+        for (int i = 0; i < 3; i++) { // strands of rain racing up, brightest at their leading drop
+          float k = float(i), w = (.42 + .33 * k) * zs, l = floor(x / w + k * 7.3), r = h11(l + k * 131. + vK.x * 17.), len = (8. + 13. * r) * sqrt(zs);
+          float f = fract((y - uTime * (24. + 20. * r + 9. * k)) / len + r * 9.), e = 1. - pow(abs(fract(x / w + k * 7.3) * 2. - 1.), 2.);
+          c += (a * .55 * f * f + b * pow(f, 14.)) * smoothstep(1., .95, f + .04 * (1. - e)) * e * step(.42 + .12 * k, h11(l * 3.7 + k + floor((y - uTime * (24. + 20. * r + 9. * k)) / len + r * 9.)));
+        }
+        float glow = .14 + .1 * vn(vec2(x * .12, y * .07 - uTime * 1.6)), foam = exp(-max(g, 0.) / (3.5 * zs)) * (.25 + .7 * vn(vec2(x * .7 / zs, y * .5 / zs - uTime * 3.)));
+        c = (c * full + a * (glow + foam * 1.1)) * side * fade + a * .5 * exp(-pow((d - .92) * 9., 2.)) * fade * step(d, 1.2) * .35;
+        float al = .34 * side * fade; // a dark bed under the water keeps it legible over the bright city
+        c *= mix(.7, 1., smoothstep(18., 50., uH)); // close up there's plenty of it
+        gl_FragColor = vec4(c + uInk * al, al);
+      }`,
+  })), 11);
+  let fallN = 0;
+  function layFalls(falls) {
+    fallN = Math.min(MAXF, falls.length);
+    for (let i = 0; i < fallN; i++) { const f = falls[i]; flA.array.set([f.x, f.y, f.hw, f.top], i * 4); flB.array.set([(i * 7.7) % 31, f.gate ? 1 : 0, 1, T.slope(f.x)], i * 4); }
+    fallGeo.instanceCount = fallN; flA.needsUpdate = flB.needsUpdate = true;
+  }
+
+  // ================================================================ the dragon you can ride. It climbs out of the street up its fall as
+  // the rider nears, bends over along the track sky.js laid (its back is the surface the rider slides on), rears its head
+  // at the end of it, then swims off into the sky. Everything follows the rider's x, so it is always there on time.
+  const rdMesh = add(dragonMesh([PLAYER_DRAGON]), 13), rd = new Dragon(PLAYER_DRAGON, 0, rdMesh.geometry.attributes.position.array, null);
+  rdMesh.visible = false; rd.L = RIDE_LEN; rd.z = -0.6;
+  const RD = { ride: null, n: 0, X: new Float32Array(1200), Y: new Float32Array(1200), S: new Float32Array(1200), head: 0, s0: 0, s1: 0 };
+  function layRide(D) {
+    const { X, Y, S } = RD, f = D.fall, e0 = D.at(D.x0), y0 = e0.h, m0 = e0.d1, y1 = y0 - 16;
+    let n = 0;
+    const put = (x, y) => { if (n) S[n] = S[n - 1] + Math.hypot(x - X[n - 1], y - Y[n - 1]); else S[0] = 0; X[n] = x; Y[n++] = y; };
+    for (let y = f.y - RIDE_LEN; y < y1; y += 1) put(f.x + 3 * Math.sin((y - f.y) * 0.09) * Math.min(1, Math.max(0, (y1 - y) / 12)), y);
+    for (let i = 0; i < 48; i++) { // over the crest and onto the track
+      const t = i / 48, u = 1 - t, a = u * u * u, b = 3 * u * u * t, c = 3 * u * t * t, d = t * t * t, q = (D.x0 - f.x) * 0.6;
+      put(a * f.x + b * f.x + c * (D.x0 - q) + d * D.x0, a * y1 + b * (y0 + 12) + c * (y0 - m0 * q) + d * y0);
+    }
+    RD.s0 = S[n - 1];
+    for (let x = D.x0 + 0.01; x < D.x1; x += 0.8) put(x, D.h(x));
+    put(D.x1, D.h(D.x1)); RD.s1 = S[n - 1];
+    for (let i = 0, x = D.x1, y = D.h(D.x1); i < 420; i++) { // away, climbing in slow waves
+      const a = D.kick * Math.exp(-i / 60) + (0.42 + 0.35 * Math.sin(i / 38)) * (1 - Math.exp(-i / 60)); x += Math.cos(a) * 1.2; y += Math.sin(a) * 1.2; put(x, y);
+    }
+    RD.n = n; RD.ride = D;
+  }
+  const arcAt = x => { const { X, S } = RD; let a = 0, b = RD.n - 1; while (b - a > 1) { const m = (a + b) >> 1; if (X[m] <= x) a = m; else b = m; } return S[a] + (S[b] - S[a]) * Math.min(1, Math.max(0, (x - X[a]) / Math.max(1e-6, X[b] - X[a]))); };
+  rd.sample = function (a) { // the body lies along the laid path, hung so its back (not its spine) is on it
+    const { X, Y, S } = RD, s = Math.min(S[RD.n - 1], Math.max(0, RD.head - a)), u = a / RIDE_LEN;
+    let i = 0, b = RD.n - 1; while (b - i > 1) { const m = (i + b) >> 1; if (S[m] <= s) i = m; else b = m; }
+    const k = (s - S[i]) / Math.max(1e-6, S[b] - S[i]), hang = 0.92 * 0.028 * RIDE_LEN * (0.55 + 0.45 * smooth(0.07, 0.25, u)) * (1 - 0.88 * smooth(0.3, 1, u));
+    this.sx = X[i] + (X[b] - X[i]) * k; this.sy = Y[i] + (Y[b] - Y[i]) * k - hang;
+  };
+  function updateRide(dt, r, cam) {
+    const D = rides.find(d => r.x < d.x1 + 420);
+    rdMesh.visible = !!D && r.x > D.fall.x - 170;
+    backdrop.away(rdMesh.visible);
+    if (!rdMesh.visible) return;
+    if (RD.ride !== D) layRide(D);
+    const rise = D.fall.x - 170, x = r.x; // head position along the path, from the rider's x alone
+    RD.head = x < D.x0 ? (RD.s0 + RIDE_LEAD * RIDE_LEN) * (1 - (1 - Math.max(0, x - rise) / (D.x0 - rise)) ** 1.3)
+      : x <= D.x1 ? Math.min(RD.s1 + 1.5, arcAt(x) + RIDE_LEAD * RIDE_LEN)
+      : RD.s1 + 1.5 + (x - D.x1) * 1.35;
+    rd.age += dt * (r.ride ? 1.6 : 1);
+    rdMesh.material.uniforms.uT.value += dt * (r.ride ? 2.4 : 1);
+    rdMesh.material.uniforms.uAlpha.value = 1 - smooth(D.x1 + 260, D.x1 + 400, x);
+    rd.build(rd.age, 0.6 * cam.h / PD.bufH, 0.1);
+    rdMesh.geometry.attributes.position.needsUpdate = true;
+  }
+  let rides = [];
 
   // ================================================================ GPU particles (one ring-buffer Points draw)
   const PN = phone ? 768 : 1536;
@@ -628,7 +729,7 @@ export function createView(canvas, T, hooks = {}) {
   // ================================================================ API
   // per-frame scalars: object fields are updated in place by V8, closure `let` doubles get re-boxed on every write
   const F = { t: 0.5, lastA: 0.5, spray: 0.5, spark: 0.5, light: 0.5, flash: 0.5, kick: 0.5, mile: 0.5, mileX: 0.5, trailLast: 0.5, drops: 0.5, wake: 0.5,
-    signT: 0.5, signNear: 0.5, signFlash: 0.5, vx: 0.5 };
+    swim: 0.5, signT: 0.5, signNear: 0.5, signFlash: 0.5, vx: 0.5 };
   for (const k in F) F[k] = 0;
   const QCOL = { perfect: neon(TN.green1, 2.2), good: neon(TN.blue, 2), sketchy: neon(TN.orange, 2), crash: neon(TN.red, 2.2) };
   const WATER = C(TN.blue5, 0.85), MIST = C(TN.blue, 0.5), CLOUD = C(TN.magenta, 0.45), WARM = neon(TN.yellow, 2.2), PINK = neon(TN.magenta2, 1.6), CYAN = neon(TN.cyan, 2.2), WHITE = neon(TN.fg, 2.2);
@@ -642,6 +743,9 @@ export function createView(canvas, T, hooks = {}) {
     rider.setLook(look); backdrop.setLook(look);
     pdMesh.visible = !!look.dragon; PD.grow = 1; F.wake = 0; rider.fade(1);
     rain = look.rain ?? rain;
+    // until the reveal the dragon you ride wears your colours; after it, that one is you, and the others carry you
+    const [c1, c2, koi] = look.dragon ? [TN.blue1, TN.green1, 0] : [PLAYER_DRAGON.c1, PLAYER_DRAGON.c2, 1], u = rdMesh.material.uniforms;
+    u.uC1.value[0] = neon(c1, 1); u.uC2.value[0] = neon(c2, 1); u.uKoi.value[0] = koi; u.uGlow.value[0] = koi ? 0.68 : 0.85;
   }
 
   function setLoadout(levels, look) {
@@ -654,7 +758,9 @@ export function createView(canvas, T, hooks = {}) {
     layoutLabels();
   }
 
-  function startRun({ items = [], best = 0 } = {}) {
+  function startRun({ sky, best = 0 }) {
+    const { items } = sky;
+    rides = sky.rides; RD.ride = null; layFalls(sky.falls);
     itemMap = new Map();
     let nl = 0, nr = 0;
     for (const it of items) {
@@ -726,6 +832,20 @@ export function createView(canvas, T, hooks = {}) {
         ring(x, y + 0.8 * s, 1.4 * s, 0.035 * s, 0.45, WARM);
         rider.kick(0.18);
         break;
+      case 'enter': // into a rising fall
+        burst(26, SPRAY, x, y, 2, 9, 6, 0.24 * s, 0.7, WATER, 0.8); ring(x, y + 0.5, 2.6 * s, 0.045 * s, 0.35, CYAN);
+        break;
+      case 'surface': // out of it, with the climb it gave
+        burst(d.full ? 34 : 14, GLITTER, x, y + 0.5, F.vx * 0.5, 6, 8, 0.16 * s, 0.9, d.full ? WARM : CYAN, 0.8);
+        ring(x, y + 0.5, (d.full ? 5 : 3) * s, 0.05 * s, 0.45, d.full ? GOLD2 : CYAN); if (d.full) F.kick = Math.max(F.kick, 0.3);
+        break;
+      case 'board': // onto a dragon's back
+        burst(50, GLITTER, x, y, (d.speed ?? 20) * 0.5, 4, 9, 0.18 * s, 1, GOLD2, 0.9); burst(20, SPARK, x, y, (d.speed ?? 20) * 0.4, 3, 9, 0.12 * s, 0.6, KOI_RED);
+        ring(x, y, 4 * s, 0.05 * s, 0.5, GOLD2, d.slope ?? 0, 0.3); rider.kick(-0.25); F.kick = Math.max(F.kick, 0.5);
+        break;
+      case 'tick': // three rings close on the dragon's head, then pop
+        ring(x, y + 1, (6 - 1.4 * d.n) * s, 0.05 * s, 0.32, d.n === 2 ? WHITE : GOLD2);
+        break;
       case 'milestone':
         burst(16, GLITTER, x, y + 0.5, 0, 0, 9, 0.13 * s, 0.9, MILE, 0.7);
         ring(x, y + 0.5, 4 * s, 0.05 * s, 0.5, MILE);
@@ -790,13 +910,18 @@ export function createView(canvas, T, hooks = {}) {
       specs.visible = SPX.t < 2.5;
       if (!specs.visible) SPX.t = -1;
     }
+    updateRide(dt, r, cam);
     feedDragon(dt, r, s, cam);
-    F.light += ((r.ground && !r.crashed ? 0.35 + Math.min(0.65, r.speed / 25) : 0) - F.light) * (1 - Math.exp(-dt * 8));
+    if (r.fall >= 0 && r.fall < fallN && flB.array[r.fall * 4 + 2] !== r.water) { flB.array[r.fall * 4 + 2] = r.water; flB.needsUpdate = true; }
+    F.light += ((r.ground && !r.ride && !r.crashed ? 0.35 + Math.min(0.65, r.speed / 25) : 0) - F.light) * (1 - Math.exp(-dt * 8));
     uRider.value.set(r.x, r.y + 0.3, F.light);
 
     // water spray off the wet ground while grounded (the storm cloud hovers: it sheds puffs of mist instead), heavier in a tuck or a carve
     const ca = Math.cos(r.a), sa = Math.sin(r.a), turn = Math.abs(r.a - F.lastA) / Math.max(dt, 1e-3); F.lastA = r.a;
-    if (r.ground && r.speed > 2) {
+    if (r.ride) { // scales of light off the dragon's back
+      F.spray += dt * r.speed * 1.6;
+      for (; F.spray >= 1; F.spray--) emit(GLITTER, r.x - ca * 0.4 * s, r.y - sa * 0.4 * s, r.vx * 0.55 - sa * 2, r.vy * 0.55 + ca * (2 + 3 * Math.random()), 0.12 * s * (0.6 + Math.random()), 0.5 + 0.5 * Math.random(), Math.random() < 0.3 ? KOI_RED : WARM, 0.8);
+    } else if (r.ground && r.speed > 2) {
       F.spray += dt * r.speed * (r.crashed ? 10 : r.tuck ? 7 : 4.5) * (1 + Math.min(2, turn * 0.8));
       const cloud = rider.sled === 5 && !r.crashed && !rider.dragon;
       for (; F.spray >= 1; F.spray--) {
@@ -805,6 +930,10 @@ export function createView(canvas, T, hooks = {}) {
         else emit(r.crashed ? DEBRIS : SPRAY, bx, by + 0.05, -ca * r.speed * k - sa * up, -sa * r.speed * k + ca * up, (r.tuck ? 0.24 : 0.18) * s * (0.6 + Math.random()), 0.45 + Math.random() * 0.45, WATER, 0.75);
       }
     } else F.spray = 0;
+    if (r.swim > 0.05) { // water streaming past a rider swimming up
+      F.swim += dt * 90 * r.swim;
+      for (; F.swim >= 1; F.swim--) emit(SPRAY, r.x + (Math.random() - 0.5) * 2.2 * s, r.y - (0.2 + Math.random()) * s, r.vx * 0.7, r.vy + 6 + 10 * Math.random(), 0.16 * s * (0.6 + Math.random()), 0.5, WATER, 0.8);
+    }
     // rain splashing on the ground in view
     const hw2 = cam.h * 0.5 * camera.aspect;
     F.drops += dt * 70 * rain * (phone ? 0.5 : 1);
@@ -814,7 +943,7 @@ export function createView(canvas, T, hooks = {}) {
     }
     // lip sign: stutters on as you come down the kicker, chevrons fill over the last second, and it flashes from 0.3 s
     // before the lip, so pressing ↑ on the flash lands in the perfect-pop window (≤ 0.12 s) after a reaction time
-    const near = r.ground && r.x < 0 && r.x > -40, tLip = -r.x / Math.max(1, r.speed);
+    const near = r.ground && !r.ride && r.x < 0 && r.x > -40, tLip = -r.x / Math.max(1, r.speed);
     if (near && !F.signNear) F.signT = F.t;
     F.signNear = near ? 1 : 0;
     const stutter = F.t - F.signT < 0.45 && Math.floor((F.t - F.signT) * 22) % 3 === 0 ? 0.2 : 1;
