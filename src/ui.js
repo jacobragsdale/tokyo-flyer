@@ -180,7 +180,9 @@ export function initUI(handlers) {
 
   root.addEventListener('click', e => {
     const el = e.target.closest('[data-act]');
+    if (!el && e.target.closest('.card.poor .buyrow')) h.onTap?.(false); // can't afford it: say so
     if (!el || el.disabled) return;
+    if (el.dataset.act === 'settings' || el.closest('dialog')) h.onTap?.(true); // (the others change the screen, or have a sound of their own)
     // A pointer click leaves focus on BUY, and Space would then buy again instead of launching.
     if (el.dataset.act === 'buy' && e.detail) el.blur();
     ACT[el.dataset.act](el);

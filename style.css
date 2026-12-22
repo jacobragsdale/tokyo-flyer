@@ -227,6 +227,8 @@ kbd {
 .buy:hover:not(:disabled) { background: color-mix(in srgb, var(--c) 38%, transparent); }
 .buy:active:not(:disabled) { transform: scale(.95); }
 .buy:disabled { color: var(--dark5); text-shadow: none; background: rgb(41 46 66 / .55); border: 1px dashed var(--tblack); box-shadow: none; }
+.poor .buy:disabled { pointer-events: none; } /* so a tap on it reaches the row, and ui.js can say no out loud */
+.poor .buyrow { cursor: not-allowed; }
 .max .buy:disabled { color: var(--yellow); text-shadow: 0 0 8px var(--orange); border: 1px solid rgb(224 175 104 / .45); background: rgb(224 175 104 / .08); cursor: default; }
 .flash { /* purchase sweep, animated from ui.js */
   position: absolute; inset: 0; border-radius: inherit; pointer-events: none; opacity: 0;

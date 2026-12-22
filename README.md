@@ -71,6 +71,7 @@ npm ci && npm run deploy   # copies index.html, style.css, src and vendor to dis
 ```sh
 node test/sim.mjs            # physics + sky self-checks, distance per loadout in still air and in real skies
 node test/sim.mjs progress   # simulated playthroughs by a clumsy and a decent bot pilot
+node test/score.mjs          # proofreads the score and checks the instruments
 ```
 
 [docs/design.md](docs/design.md) explains why the sky works the way it does.
@@ -85,6 +86,19 @@ Everything is drawn in code with Three.js: vector strokes, canvas atlases and sh
   then `src/grade.js`, which mirrors the frame in the wet street and grades it.
 
 [docs/art-direction.md](docs/art-direction.md) has the critique behind it and the rules to keep.
+
+## Sound
+
+Everything is synthesised in the browser with the Web Audio API, no audio files: an adaptive city-pop score, sound effects
+tuned to its chords, and the wind, rain and street.
+
+- `src/audio.js` is the only module the game talks to: `play(cue)`, `frame(dt, telemetry)` and the two switches.
+- `src/audio/score.js` is the music as data; `band.js` plays it, following the run. On the in-run it counts you in with the
+  first three notes of the theme and lands the chorus on the lip as you leave it.
+- `src/audio/bank.js` computes the instruments (in a worker), `sfx.js` holds the cues, `foley.js` the physical world and
+  `mixer.js` the desk.
+
+[docs/sound-direction.md](docs/sound-direction.md) has the critique behind it, how the music is built and the rules to keep.
 
 ## The Dragon Gate (spoilers)
 
@@ -112,6 +126,8 @@ is a tired office worker taking the leap. He never learns what is happening to h
   same code as the sky dragons, following the path his tie traced) unfurls in his place while the other dragons
   come to escort it. The koi-coloured one is never seen in the sky again, and the dragons that carry
   you from then on are blue. Every run after is flown as a dragon.
+- The theme is a leap in four notes. In the shop it always breaks off before the last one, until the reveal, when the song
+  changes key under it. From then on he can finish it.
 - Resetting progress after that leaves your dragon up in the sky for the next salaryman.
 
 ## Credits

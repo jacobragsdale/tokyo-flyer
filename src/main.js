@@ -18,7 +18,7 @@ view.setLoadout(save.levels, look());
 audio.setMuted(save.settings.muted);
 audio.setMusic(save.settings.music);
 
-let mode = 'title';
+let mode = 'title', title = true; // title: that screen is up (mode is already 'shop' behind it); only the audio asks
 let st = loadoutStats(save.levels);
 let r = newRider(T, st);
 const prev = { x: r.x, y: r.y, a: r.a };
@@ -38,7 +38,7 @@ initUI({
   onLaunch: startRun,
   onBuy(id) {
     if (buy(save, id)) {
-      audio.play('buy'); storeSave(save);
+      audio.play('buy', Math.min(1, save.levels[id] / 5)); storeSave(save);
       st = loadoutStats(save.levels); view.setLoadout(save.levels, look()); resetRider();
       view.fx('look', { x: r.x, y: r.y });
     } else audio.play('deny');
@@ -51,12 +51,14 @@ initUI({
   },
   onSetting(key, value) {
     save.settings[key] = value; storeSave(save);
-    if (key === 'muted') audio.setMuted(value);
+    if (key === 'muted') { audio.setMuted(value); if (!value) audio.play('tap'); }
     if (key === 'music') audio.setMusic(value);
   },
   onInput(name, down) { press(name, down); },
+  onTap(ok) { audio.play(ok ? 'tap' : 'deny'); },
   onScreen(name) { // ui.js moves title→shop and results→shop on its own
-    if (name === 'shop' && mode !== 'shop') { mode = 'shop'; resetRider(); }
+    title = name === 'title';
+    if (name === 'shop' && mode !== 'shop') { mode = 'shop'; resetRider(); audio.play('tap'); }
   },
 });
 showScreen('shop', shopData());
@@ -101,7 +103,7 @@ function startRun() {
   view.startRun({ sky, best: save.best });
   mode = 'run';
   showScreen('run', { save });
-  audio.play('whoosh', 0.5);
+  audio.play('go');
 }
 
 function finish() {
@@ -118,7 +120,7 @@ function finish() {
   if (won) save.won = true;
   storeSave(save);
   mode = 'results';
-  audio.play(won ? 'win' : newRecord ? 'record' : 'click');
+  if (won) audio.play('win'); else { audio.play('tally', pay.lines.length); if (newRecord && save.best >= 20) audio.play('best', 1, 0.35 + 0.16 * pay.lines.length + 0.8); }
   showScreen('results', {
     save,
     summary: { dist, best: save.best, newRecord, won, airtime: r.airtime, maxAlt: r.maxAlt, maxSpeed: r.maxSpeed,
@@ -147,8 +149,7 @@ const hitStop = (f, t = 0, k = 1) => { freeze = Math.max(freeze, f); if (t) { sl
 function handle(e) {
   switch (e.type) {
     case 'pop':
-      audio.play('pop');
-      if (e.perfect) audio.play('perfect');
+      audio.play('pop', e.perfect ? 2 : e.early || e.late ? 0 : 1);
       eye.trauma += 0.15;
       if (e.perfect) { toast('PERFECT POP!', 'great'); hitStop(0.05, 0.22, 0.5); }
       else if (e.early) toast('EARLY POP', 'bad');
@@ -159,20 +160,21 @@ function handle(e) {
       audio.play('launch', Math.min(1, e.speed / 30));
       view.fx('launch', e);
       break;
-    case 'flip': audio.play('flip'); break;
+    case 'flip': audio.play('flip', e.n); break;
     case 'enter': note = 0; audio.play('splash', e.gate ? 1.6 : 0.8); view.fx('enter', e); break;
     case 'fall': // out of the water: say how much of the climb you got
       climbed += e.gain;
       if (e.gain < 3) break;
+      audio.play('surface');
       if (!e.full) toast(`CLIMB  +${e.gain.toFixed(0)} m`, 'good'); // (a full one was announced as it happened)
       view.fx('surface', e);
       break;
     case 'full': // the fall has given all it had: time to level off
-      audio.play('perfect'); eye.trauma += 0.12;
+      audio.play('full'); eye.trauma += 0.12;
       toast(`FULL CLIMB  +${e.gain.toFixed(0)} m`, 'great');
       break;
     case 'board':
-      tick = 0; audio.play('board'); if (e.smooth) audio.play('perfect');
+      tick = 0; audio.play('board', e.smooth ? 2 : 1);
       toast(e.smooth ? 'SMOOTH!' : 'HOLD ON!', e.smooth ? 'great' : 'good');
       eye.trauma += 0.35; hitStop(0.06, 0.35, 0.5);
       view.fx('board', e);
@@ -180,8 +182,7 @@ function handle(e) {
     case 'leave': audio.play('launch', 1); view.fx('launch', e); break;
     case 'land': {
       const hard = e.quality === 'hard';
-      audio.play(hard || e.quality === 'sketchy' ? 'hardland' : 'land', Math.max(0.2, Math.min(1.5, e.vn / 10)));
-      if (e.quality === 'perfect' && e.airT > 0.5) audio.play('perfect');
+      audio.play({ perfect: 'butter', good: 'clean', sketchy: 'sketchy', hard: 'hard' }[e.quality], Math.max(0.2, Math.min(1.5, e.vn / 10)));
       eye.trauma += hard ? 0.5 : 0.2;
       eye.punch = Math.min(0.04, 0.004 * e.vn);
       view.fx('land', e);
@@ -269,6 +270,19 @@ function mirror() { // the shop's clear window, in screen fractions (null when h
     ? { cx: (b.left + b.width / 2) / innerWidth, cy: (b.top + b.height / 2) / innerHeight, w: b.width / innerWidth, h: b.height / innerHeight } : null;
 }
 
+// Seconds until the lip (the kicker's, or a dragon's head), or 0 when there's none ahead: the same physics run on ahead on a
+// copy of the rider, a few times a second, with the keys as they are. The band uses it to land its downbeat on the leap.
+let lipIn = 0, lipT = 0;
+function untilLip(dt) {
+  if (r.crashed || !(r.ride || !r.launched)) return (lipIn = lipT = 0);
+  lipIn = Math.max(0, lipIn - dt);
+  if ((lipT -= dt) > 0) return lipIn;
+  lipT = 0.15;
+  const c = { ...r, rode: {}, spent: {} }, keys = { down: inp.down, boost: inp.boost }, off = [], ride = r.ride, max = 8 * 240;
+  let n = 0; while (n < max && !c.done && (ride ? c.ride : !c.launched)) { step(c, keys, st, T, off); n++; }
+  return (lipIn = n < max && !c.done ? n * DT / TIME_SCALE : 0);
+}
+
 // ------------------------------------------------------------------ main loop
 
 const view_r = { x: 0, y: 0, a: 0, vx: 0, vy: 0, speed: 0, ground: true, ride: false, swim: 0, fall: -1, water: 1, stalled: false, tuck: false, boosting: false, glide: false, crashed: false, fuel: 0, t: 0 };
@@ -297,10 +311,10 @@ function frame(now) {
     if (endTimer < 0 && (r.done || (r.jump != null && r.t - r.landT > 2.2))) endTimer = r.done ? 0.9 : 0.2;
     if (endTimer >= 0 && (endTimer -= dt) < 0) finish();
     if (r.fall) while (r.gain > 3 * (note + 1)) audio.play('climb', note++); // the fall sings up the scale as you climb it
-    if (r.ride) for (const tLip = (r.ride.x1 - r.x) / Math.max(1, r.s); tick < 3 && tLip < 0.95 - 0.3 * tick; tick++) { // 3, 2, 1, pop
-      audio.play('tick', tick); view.fx('tick', { x: r.ride.x1, y: r.ride.h(r.ride.x1), n: tick });
+    if (r.ride) for (const tLip = (r.ride.x1 - r.x) / Math.max(1, r.s); tick < 3 && tLip < 0.95 - 0.3 * tick; tick++) { // 3, 2, 1, pop (the band counts it in too: audio/band.js)
+      view.fx('tick', { x: r.ride.x1, y: r.ride.h(r.ride.x1), n: tick });
     }
-    if (r.stalled && !r.fall && !wasStalled && cineT <= 0 && r.t - stallT > 2) { toast('STALL', 'bad'); stallT = r.t; }
+    if (r.stalled && !r.fall && !wasStalled && cineT <= 0 && r.t - stallT > 2) { toast('STALL', 'bad'); audio.play('stall'); stallT = r.t; }
     wasStalled = r.stalled;
 
     const dist = runDist();
@@ -309,7 +323,7 @@ function frame(now) {
       toast(m === GOAL ? 'TOKYO TOWER!' : `${m} m`, m === GOAL ? 'great' : 'info');
       view.fx('milestone', { x: r.x, y: r.y, dist: m });
       if (m === GOAL && !save.won) awaken();
-      else audio.play(m === GOAL ? 'win' : 'milestone');
+      else audio.play('milestone', milestone);
     }
     if (!recordShown && dist > save.best) { recordShown = true; toast('NEW RECORD!', 'great'); audio.play('record'); }
     updateHUD({ dist, best: save.best, speed: Math.hypot(r.vx, r.vy), alt: Math.max(0, r.y - T.h(r.x)),
@@ -328,8 +342,9 @@ function frame(now) {
   });
   updateCamera(dt, view_r);
   view.frame(dt, view_r, cam);
-  audio.frame(dt, { running: mode === 'run', speed: view_r.speed, ground: r.ground && !r.ride, air: !r.ground || !!r.ride, ride: !!r.ride, swim: view_r.swim, tuck: r.tuck,
-    boosting: view_r.boosting, crashed: r.crashed, alt: Math.max(0, r.y - T.h(r.x)), rain: lk.rain });
+  audio.frame(dt, { mode: title ? 'title' : mode, launched: r.launched, landed: r.jump != null, ground: r.ground && !r.ride, air: !r.ground || !!r.ride, ride: !!r.ride, water: !!r.fall, swim: view_r.swim, tuck: r.tuck, glide: r.glide,
+    stalled: mode === 'run' && view_r.stalled, boosting: view_r.boosting, crashed: r.crashed, speed: view_r.speed, alt: Math.max(0, r.y - T.h(r.x)), pull: Math.abs(r.gd) * view_r.speed, fuel: view_r.fuel,
+    lip: mode === 'run' ? untilLip(dt) : 0, p: lk.p, won: lk.won, rain: lk.rain, storm: lk.storm, sled: save.levels.sled, booster: save.levels.booster, glider: save.levels.glider });
 }
 requestAnimationFrame(frame);
 addEventListener('resize', () => view.resize());
